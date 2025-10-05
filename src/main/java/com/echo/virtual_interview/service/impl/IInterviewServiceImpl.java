@@ -2,6 +2,7 @@ package com.echo.virtual_interview.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.echo.virtual_interview.adapater.ResumeAndChannelAdapter;
 import com.echo.virtual_interview.common.ErrorCode;
 import com.echo.virtual_interview.context.UserIdContext;
 import com.echo.virtual_interview.controller.ai.InterviewExpert;
@@ -10,6 +11,7 @@ import com.echo.virtual_interview.mapper.*;
 import com.echo.virtual_interview.model.dto.experience.InterviewHistoryDTO;
 import com.echo.virtual_interview.model.dto.history.InterviewHistoryCardDTO;
 import com.echo.virtual_interview.model.dto.interview.AnalysisReportDTO;
+import com.echo.virtual_interview.model.dto.interview.ResumeAndChannelAnalysisDTO;
 import com.echo.virtual_interview.model.dto.interview.TurnAnalysisResponse;
 import com.echo.virtual_interview.model.dto.interview.audio.AudioResponseDto;
 import com.echo.virtual_interview.model.dto.interview.channel.ChannelDetailDTO;
@@ -21,6 +23,7 @@ import com.echo.virtual_interview.model.entity.*;
 import com.echo.virtual_interview.service.*;
 import com.echo.virtual_interview.utils.face.IflytekExpressionService;
 import com.echo.virtual_interview.utils.tst.TtsService;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.Resource;
@@ -69,7 +72,8 @@ public class IInterviewServiceImpl implements IInterviewService {
     private InterviewExpert interviewExpert;
     @Resource
     private InterviewDialogueMapper dialogueMapper;
-
+    @Resource
+    private AsyncMetadataService asyncMetadataService;
     @Resource
     private IflytekExpressionService iflytekExpressionService; // 注入表情分析的讯飞服务
     @Resource
@@ -121,14 +125,9 @@ public class IInterviewServiceImpl implements IInterviewService {
         Mono<Flux<String>> getAiStreamMono = Mono.defer(() -> {
             log.info("用户 (sessionId: {}) 发送消息: {}，准备请求AI生成下一轮问题...", sessionId, message);
             // 获取上下文信息
-            ResumeDataDto resume = resumeService.getResumeByUserId(userId);
-            Long resumeId = resumeService.getResumeIdByUserId(userId);
-            List<ResumeModule> resumeModules = resumeModuleService.getResumeModulesByResumId(resumeId);
-            InterviewSessions session = sessionsService.getById(sessionId);
-            ChannelDetailDTO channel = channelsService.getChannelDetailsNoAdd(session.getChannelId());
 
             // 调用AI专家获取流
-            return Mono.just(interviewExpert.aiInterviewByStreamWithProcess(message, sessionId, resume, resumeModules, channel));
+            return Mono.just(interviewExpert.aiInterviewByStreamWithProcess(message, sessionId));
         });
 
         // 【关键修复】使用 .then() 和 .flatMapMany() 正确地将步骤A和步骤B串联起来。
@@ -282,6 +281,10 @@ public class IInterviewServiceImpl implements IInterviewService {
                 .setStatus("进行中");
 
         interviewSessionsMapper.insert(session);
+        // 异步处理元数据存储，不阻塞当前请求
+        // 传递必要参数给异步服务，避免在异步线程中获取上下文
+        asyncMetadataService.processAndStoreMetadata(sessionId, userId, resumeId, channelId);
+
         return sessionId;
     }
 
@@ -534,8 +537,8 @@ public class IInterviewServiceImpl implements IInterviewService {
         return eyeContactData;
     }
 
-    private static final String FIRST_GREETING_TEXT = "你好，我是本次面试的AI面试官。为了更好地了解你，请先花一到两分钟做一个简单的自我介绍吧。";
-
+    private static final String FIRST_GREETING_TEXT = "您好！我是本次【%s】公司【%s】岗位面试的AI面试官，" +
+            "接下来将由我主持本次技术面试。为了更全面地了解你的背景与岗位的匹配度，麻烦先做个1-2分钟的自我介绍吧——可以重点说说你的专业方向、相关项目经历，或者你认为和这个岗位最相关的技能优势~";
     /**
      * 为指定的面试会话生成开场白，并通过WebSocket将语音推送给用户。
      * 此方法是异步的，会立即返回。
@@ -593,17 +596,43 @@ public class IInterviewServiceImpl implements IInterviewService {
                 // 同样可以发送一个结束信号，让前端停止等待
                 onComplete.run();
             };
-
+            String finalGreetingText = getFinalGreetingText(sessionId);
             // 调用异步的TTS服务，后续操作由回调函数处理
-            ttsService.synthesize(FIRST_GREETING_TEXT, onAudioReceived, onComplete, onError);
-
+            ttsService.synthesize(finalGreetingText, onAudioReceived, onComplete, onError);
         } catch (Exception e) {
             log.error("调用TTS服务生成开场白语音时发生异常, sessionId: {}", sessionId, e);
-
         }
     }
-    @Resource
-    private  InterviewSessionsMapper interviewSessionMapper;
+
+    public String getFinalGreetingText(String sessionId) {
+        // 1. 原有逻辑：获取会话和频道信息
+        InterviewSessions interviewSessions = interviewSessionsMapper.selectById(sessionId);
+        // 安全校验：防止interviewSessions为null导致空指针
+        if (interviewSessions == null) {
+            log.error("会话ID: {} 未查询到对应的面试会话记录", sessionId);
+            throw new BusinessException(500,"面试会话不存在");
+        }
+
+        Long channelId = interviewSessions.getChannelId();
+        InterviewChannels interviewChannels = interviewChannelMapper.selectById(channelId);
+        // 安全校验：防止频道信息为null
+        if (interviewChannels == null) {
+            log.error("频道ID: {} 未查询到对应的频道配置", channelId);
+            throw new BusinessException(500, "面试频道配置不存在");
+        }
+
+        // 2. 提取频道关键信息 + 空值处理（避免拼接出【null】的异常文本）
+        String targetCompany = Optional.ofNullable(interviewChannels.getTargetCompany())
+                .orElse("目标"); // 若公司为空，默认显示“目标公司”
+        String targetPosition = Optional.ofNullable(interviewChannels.getTargetPosition())
+                .orElse("技术"); // 若岗位为空，默认显示“技术岗位”
+
+        // 3. 拼接最终的开场白提示词（填充两个%s占位符）
+        return String.format(FIRST_GREETING_TEXT,
+                targetCompany,  // 第一个占位符：公司名称
+                targetPosition // 第二个占位符：岗位名称
+        );
+    }
     @Resource
     private  InterviewChannelsMapper interviewChannelMapper;
     @Override
@@ -697,27 +726,39 @@ public class IInterviewServiceImpl implements IInterviewService {
                 return 0;
         }
     }
+
     /**
-     * 将固定的开场白作为第一轮对话存入数据库。
+     * 将固定的开场白作为第一轮对话存入数据库
      *
      * @param sessionId 面试会话ID
+
      */
     private boolean saveFirstGreetingToDatabase(String sessionId) {
         Integer maxSequence = dialogueMapper.getMaxSequence(sessionId);
         if (maxSequence != null && maxSequence > 0) {
-            log.warn("会话 {} 已存在对话记录，不再插入开场白。", sessionId);
+            log.warn("会话 {} 已存在对话记录，不再插入元数据和开场白。", sessionId);
             return true;
         }
-        InterviewDialogue firstDialogue = new InterviewDialogue();
-        firstDialogue.setSessionId(sessionId);
-        firstDialogue.setSequence(1);
-        firstDialogue.setAiMessage(FIRST_GREETING_TEXT);
-        firstDialogue.setUserMessage(null);
-        firstDialogue.setTimestamp(LocalDateTime.now());
-        dialogueMapper.insert(firstDialogue);
-        log.info("已为面试 {} 存入开场白。", sessionId);
-        return false;
-    }
+         // 存储开场白以保证流程能继续
+            try {
+                InterviewDialogue fallbackDialogue = new InterviewDialogue();
+                fallbackDialogue.setSessionId(sessionId);
+                fallbackDialogue.setSequence(1);
+                String finalGreetingText = getFinalGreetingText(sessionId);
+                fallbackDialogue.setAiMessage(finalGreetingText);
+                fallbackDialogue.setUserMessage(null);
+                fallbackDialogue.setTimestamp(LocalDateTime.now());
+                dialogueMapper.insert(fallbackDialogue);
+                log.warn("已为面试 {} 存入 fallback 开场白。", sessionId);
+            } catch (Exception ex) {
+                log.error("存储 fallback 开场白失败，sessionId: {}", sessionId, ex);
+            }
+            return false;
+        }
+
+
+
+
 
     //完善interview_analysis_chunk的start_time_seconds、end_time_seconds、dialogue_id、
     public void fitTable(String sessionId) {

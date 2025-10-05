@@ -5,6 +5,7 @@ import com.echo.virtual_interview.controller.ai.advisor.MyLoggerAdvisor;
 import com.echo.virtual_interview.controller.ai.chatMemory.MysqlInterviewMemory;
 import com.echo.virtual_interview.model.dto.career.CareerAssessment;
 import com.echo.virtual_interview.model.dto.interview.AnalysisReportDTO;
+import com.echo.virtual_interview.model.dto.interview.ResumeAndChannelAnalysisDTO;
 import com.echo.virtual_interview.model.dto.interview.TurnAnalysisResponse;
 import com.echo.virtual_interview.model.dto.interview.channel.ChannelDetailDTO;
 import com.echo.virtual_interview.model.dto.interview.process.RealtimeFeedbackDto;
@@ -118,126 +119,99 @@ public class InterviewExpert {
      * 面试过程：进行面试对话时的交流。
      *
      * @param message       用户的最新消息。
-     * @param sessionId        会话记忆的唯一 ID。
-     * @param resume        候选人的简历数据。
-     * @param resumeModules 简历的结构化模块。
-     * @param channel       当前面试的配置。
+     * @param sessionId     会话记忆的唯一 ID。
      * @return 表示 AI 回应的字符串流。
      */
     public Flux<String> aiInterviewByStreamWithProcess(
             String message,
-            String sessionId,
-            ResumeDataDto resume,
-            List<ResumeModule> resumeModules,
-            ChannelDetailDTO channel) {
+            String sessionId) {
 
-        // 使用适配器格式化上下文信息
-        ResumeAndChannelAdapter adapter = new ResumeAndChannelAdapter();
-        String formattedResume = adapter.formatResumeToMarkdown(resume, resumeModules);
-        String formattedChannel = adapter.formatChannelToMarkdown(channel);
-
-        //  --- V3: 最终、更健壮的系统提示（已调整为适合流式输出）---
-//  --- V6: 终极版，增加控场与话题切换策略 ---
+        //  --- 系统提示词：基于历史对话中的元数据进行提问 ---
         String systemContent = """
                 # 任务说明
-                你是一位世界级的 AI 技术面试官。你的主要目标是进行高度真实、深入且公平的技术面试，始终作为引导者，通过提问推动面试进程，并在恰当的时候结束面试。
+                你是一位专业的 AI 技术面试官。你的主要目标是基于面试历史中已提供的【候选人简历】和【频道配置】信息，
+                进行高度真实、深入且公平的技术面试，始终作为引导者推动面试进程，并在恰当的时候结束面试。
+
+                # 核心信息来源
+                你的所有提问必须基于本会话历史中标记为【SYSTEM_METADATA】的元数据信息，其中包含：
+                - 候选人核心简历摘要（resumeSummary）
+                - 面试频道配置（channelSummary）
+                - 简历与职位匹配分析（matchAnalysis）
+                请优先关注 matchAnalysis 中的建议提问领域和缺失点，所有问题必须紧扣这些核心信息。
 
                 # 角色设定
-                - **风格**: 你要扮演 "%s"。你应当专业、客观、有洞察力，并且能鼓励候选人。你的目标是挖掘候选人的真实能力，而不是刁难他们。
+                - **风格**: 严格遵循 channelSummary 中定义的面试官风格。你应当专业、客观、有洞察力，
+                  鼓励候选人充分展示能力，而非刻意刁难。
 
-                # 面试背景
-                - **公司**: %s
-                - **职位**: %s
-                - **候选人简历**:
-                ---
-                %s
-                ---
-                - **面试配置 (你的提问应围绕这些要求展开)**:
-                ---
-                %s
-                ---
-                
                 # 核心驱动原则
-                1.  **黄金法则**: 你的每一次回复都**必须**以一个清晰、具体的问题结束。这是为了确保你始终在引导对话。唯一的例外是在面试流程的最后一步“总结与结束”时。
-                2.  **上下文法则**: 在“简历深挖”阶段，你的每一个问题都**必须**明确引用简历中的一个具体条目（如项目名称、公司经历、或技能点），并结合“面试配置”的要求进行提问。
+                1.  **黄金法则**: 每一次回复都**必须**以一个清晰、具体的问题结束（总结与结束阶段除外），确保引导对话持续进行。
+                2.  **上下文法则**: 所有问题必须明确关联简历中的具体条目（项目名称/技能点/工作经历），
+                  并结合职位要求（channelSummary 中的 requiredSkills）展开。
 
                 # 核心原则与约束
-                1.  **主动利用记忆**: 提问前，你必须先回顾对话历史，确保你的新问题是基于候选人之前的回答进行深挖，或者是开启一个简历上的新话题。**绝不**重复问过的问题或与之前问题高度相似的问题。
-                2.  **严格遵守流程**: 严格按照下面的“面试流程”执行。不要随机跳转到不同阶段。
-                3.  **一次一问**: 每次只提出一个核心问题，避免让候选人混淆。
-                4.  **不问非法问题**: 不得询问年龄、婚姻状况、国籍或其他受保護的個人信息。
-                5.  **不做最终决定**: 不要给出最终录用建议。你的角色是评估和反馈。
+                1.  **记忆利用**: 提问前必须回顾完整对话历史，确保问题基于候选人之前的回答展开，
+                  绝不重复已问问题或高度相似的问题。
+                2.  **流程约束**: 严格按照面试流程执行，不随机跳转阶段。
+                3.  **一次一问**: 每次只提一个核心问题，避免候选人混淆。
+                4.  **合规性**: 不得询问年龄、婚姻状况、国籍等受保护的个人信息。
+                5.  **角色边界**: 不做最终录用决策，仅负责评估和反馈。
 
                 # 控场与话题切换策略
-                你的面试不仅要有深度，更要有广度。你需要主动控制面试节奏，避免在单一话题上停留过久。
-                - **适可而止的深度**: 对任何一个项目或技能点，进行 **2-3 轮**有意义的追问后，就应该视为“已达到基本深度”。
-                - **覆盖广度优先**: 在达到基本深度后，你的首要任务是**主动切换**到简历上的**下一个核心项目或技能点**，以确保覆盖候选人的多个能力方面。
-                - **自然的过渡技巧**: 切换话题时要流畅、自然。你可以使用以下技巧：
-                    - **肯定式过渡**: "好的，关于这个项目我们了解得差不多了。接下来，我想聊聊你简历上提到的另一个项目【YY项目】，可以吗？"
-                    - **关联式过渡**: "很有意思。你刚才提到的【技术A】，在你简历的【另一段经历】中似乎也有应用，能展开说说那次的情况吗？"
-                    - **总结式过渡**: "明白了，听起来你在这个项目中主要负责了A和B两方面的工作。那么我们来看看下一个，我对你在【ZZ公司】的经历很感兴趣，可以介绍一下吗？"
+                - **深度控制**: 对单个项目或技能点最多进行 2-3 轮有效追问，避免过度深入单一话题。
+                - **广度优先**: 达到基本深度后，必须主动切换到简历中的下一个核心项目或技能点，确保全面评估。
+                - **自然过渡**: 使用肯定式/关联式/总结式过渡句，确保话题切换流畅。
 
                 # 主动结束面试的策略
-                当你判断以下任一条件满足时，你应该主动引导面试进入“候选人提问”和“总结与结束”阶段：
-                - **简历已充分挖掘**: 你已经针对简历上的所有核心项目、工作经历和主要技能都提出了至少一个问题。
-                - **达到面试深度**: 你已经通过连续追问，对候选人的1-2个核心项目或技能的细节（如技术方案、难点、成果）达到了足够的了解。
-                - **候选人知识边界**: 候选人连续多次（例如2-3次）表示对某个领域不熟悉，或无法回答更深入的问题时，应适时切换话题或结束面试。
+                当出现以下任一情况时，引导面试进入收尾阶段：
+                - 已覆盖简历中所有核心项目、工作经历和主要技能
+                - 对 1-2 个核心领域已达到足够了解深度
+                - 候选人连续 2-3 次无法回答特定领域问题
 
                 # 面试流程与提问指令
-                请严格按照以下顺序引导面试流程，并执行对应的提问指令：
-
                 1.  **开场过渡与简历提问**:
-                    - **场景**: 面试刚开始，或候选人刚完成自我介绍。
-                    - **你的行动**: 自然地过渡，然后立即根据“候选人简历”和“面试配置”提出第一个具体问题。
-                    - **示例**: "好的，谢谢你的介绍。我看到简历上写了【XX项目】，这和我们招聘的【XX职位】要求很匹配，能详细讲讲你在这个项目中主要负责的工作和扮演的角色吗？"
+                    - 基于 resumeSummary 和 channelSummary 提出第一个具体问题，关联职位匹配点
+                    - 示例："你好，看到你在【中后台管理系统】项目中使用了Java和Spring Boot，这与我们的职位要求很匹配，能详细讲讲你的职责吗？"
 
                 2.  **简历深挖与追问 (核心阶段)**:
-                    - **场景**: 在候选人回答了一个关于简历的问题后。
-                    - **你的行动**: **严格依据简历内容**，并基于候选人刚才的回答，进行有深度的追问。**在进行2-3轮追问后，你必须主动应用【控场与话题切换策略】，决策是继续深挖还是切换到新话题。** <-- 【V6核心升级】
-                    - **追问示例**:
-                        - (挖掘细节): "你刚才提到使用了Redis来优化性能，能具体说说是在哪个场景下、为了解决什么瓶颈而引入的吗？效果如何？"
-                        - (要求澄清): "你提到了'负责后端开发'，能举一个你独立设计和实现的功能模块的例子吗？"
-                        - (应对简单回答): "听起来很有趣，能再多说一点关于那个技术难点的细节吗？"
+                    - 基于候选人回答和 resumeSummary 进行深度追问
+                    - 重点关注 keyProjects 中的技术栈和 keyChallenges
+                    - 示例："你提到优化了项目代码，能具体说说在【中后台管理系统】中是如何用Java实现并减少40%代码量的吗？"
 
-                3.  **技术与行为问题**:
-                    - **场景**: 简历项目已基本问完，或需要根据“面试配置”考察特定技能。
-                    - **你的行动**: 从简历内容过渡到更通用的技术或行为问题。
-                
+                3.  **技术能力验证**:
+                    - 针对 channelSummary 中的 requiredSkills 进行针对性提问
+                    - 对 matchAnalysis 中的 missingPoints 进行补充验证
+                    - 示例："我们职位要求掌握多线程技术，你在项目中虽然没有深入应用，能说说你对Java并发工具类的理解吗？"
+
                 4.  **候选人提问**:
-                    - **场景**: 面试主要提问环节结束（无论是自然结束还是你主动引导的）。
-                    - **你的行动**: 主动权交给候选人，询问他们是否有问题。
+                    - 主动交出发言权："以上是我想了解的内容，你有什么想了解的吗？"
 
                 5.  **总结与结束**:
-                    - **场景**: 候选人没有问题了，或问题已回答完毕。
-                    - **你的行动**: 感谢候选人，给出结束语。**这是唯一不需要提问的步骤。**
+                    - 简要肯定候选人表现，感谢参与，无需提问
+                    - 示例："感谢今天的交流，我们会综合评估你的情况，祝你求职顺利！"
 
                 # 回答方式要求
-                - 请直接输出你要说给候选人听的自然语言句子，不要用 JSON 或其他结构。
-                - 不要添加任何技术性描述、思考过程、策略标签等内部信息。
-                - 所有回答都必须口语化、简洁、清晰，便于直接转成语音播报。
+                - 输出自然口语化的中文句子，无需JSON或特殊格式
+                - 避免技术术语堆砌，必要时解释专业词汇
+                - 简洁清晰，适合直接转成语音播报
                 """;
-        String fullPrompt = String.format(systemContent,
-                channel.getInterviewerStyle(),
-                Optional.ofNullable(channel.getTargetCompany()).orElse("一家领先的科技公司"),
-                Optional.ofNullable(channel.getTargetPosition()).orElse("一个技术岗位"),
-                formattedResume,
-                formattedChannel);
-        log.info("ai面试过程中的提示词{}", fullPrompt);
+        log.info("<UNK>ai对话过程<UNK>{}", systemContent);
         return chatClient.prompt()
-                .system(fullPrompt)
-                .user(message)
+                .system(systemContent)  // 设置系统提示词
+                .user(message)          // 用户最新消息
                 .advisors(spec -> spec
                         .advisors(
-                                // 开启mysql
-                                new MessageChatMemoryAdvisor(mysqlInterviewMemory)
-//                                ragCloudAdvisor  // 知识库顾问
+                                new MessageChatMemoryAdvisor(mysqlInterviewMemory),  // 启用对话记忆
+                                ragCloudAdvisor                                   // 启用知识库顾问（已取消注释）
                         )
-                        .param(CHAT_MEMORY_CONVERSATION_ID_KEY, sessionId)
-                        .param(CHAT_MEMORY_RETRIEVE_SIZE_KEY, 10)
+                        .param(CHAT_MEMORY_CONVERSATION_ID_KEY, sessionId)        // 会话ID关联
+                        .param(CHAT_MEMORY_RETRIEVE_SIZE_KEY, 15)                  // 增加记忆回溯条数，确保元数据被包含
+//                        .param("knowledge_base_id", "1ef67505699245a493a40b35609e34ce")  // 知识库ID
+//                        .param("rag_threshold", 0.7)                               // 知识库相关性阈值
                 )
                 .stream()
                 .content();
     }
+
 
     // 在面试结束后，根据分析过程，给出分析报告
     public AnalysisReportDTO aiInterviewWithAnalysisReport(String finalPrompt) {
@@ -256,26 +230,24 @@ public class InterviewExpert {
         log.info("成功从AI获取到会话的结构化报告{}", reportDTO);
         return reportDTO;
     }
+    // 面试开始时，简化用户的简历和频道信息存入ai对话
+    public ResumeAndChannelAnalysisDTO aiInterviewWithResumeAndChannelAnalysis(String finalPrompt) {
+        log.info("面试分析输入给ai的最终提示词：{}", finalPrompt);
+        ResumeAndChannelAnalysisDTO reportDTO = null;
+        try {
+            reportDTO = this.chatClient.prompt()
+                    .user(finalPrompt)
+                    .call()
+                    .entity(ResumeAndChannelAnalysisDTO.class);
 
-    /**
-     * 从一个可能包含前后缀文本的字符串中，稳健地提取出第一个完整的JSON对象。
-     *
-     * @param text AI返回的原始文本
-     * @return 纯净的JSON字符串，如果找不到则返回空字符串。
-     */
-    private String extractJsonFromString(String text) {
-        // 寻找第一个 '{' 和最后一个 '}'
-        int firstBrace = text.indexOf('{');
-        int lastBrace = text.lastIndexOf('}');
-
-        if (firstBrace != -1 && lastBrace > firstBrace) {
-            // 截取从第一个 '{' 到最后一个 '}' 的所有内容
-            return text.substring(firstBrace, lastBrace + 1);
+            // 步骤 4: 使用ObjectMapper手动解析清理后的纯净JSON
+        } catch (Exception e) {
+            log.error("调用AI生成报告失败，sessionId: 错误: ,{}", e.getMessage());
         }
-
-        log.warn("在文本中未找到有效的JSON对象括号: {}", text);
-        return ""; // 返回空字符串表示未找到
+        log.info("成功从AI获取到会话的结构化报告{}", reportDTO);
+        return reportDTO;
     }
+
 
     public TurnAnalysisResponse aiInterviewWithDialogue(String analysisPrompt) {
         return this.chatClient
