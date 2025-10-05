@@ -1,4 +1,4 @@
-package com.echo.virtual_interview.iflytek.util;
+package com.echo.virtual_interview.utils.rtasr;
 
 import org.apache.commons.codec.binary.Base64;
 

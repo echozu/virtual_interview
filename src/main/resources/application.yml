@@ -111,23 +111,27 @@ echo:
 
 xunfei:
   api: # 大模型配置
-    key: ${echo.xunfei.api.key} # 占位符
+    key: ${echo.xunfei.api.key}
     url: "https://spark-api-open.xf-yun.com/v1/chat/completions"
     model: "pro-128k"
-  rtasr: # speech-to-Text 语音转写 配置 echo 换成其他人的不行
-    appid: ${echo.xunfei.rtasr.appid} # 占位符
-    secret-key: ${echo.xunfei.rtasr.secret-key} # 占位符
+  rtasr: # speech-to-Text 语音转写 【https://console.xfyun.cn/services/rta】
+    appid: ${echo.xunfei.rtasr.appid}
+    secret-key: ${echo.xunfei.rtasr.secret-key}
     host: "rtasr.xfyun.cn/v1/ws"
-  tts: # Text-To-Speech (语音合成) 配置 【yzx的】
+  ast: # 实时语音转写大模型
+    app-id: ${echo.xunfei.ast.app-id}
+    secret-key: ${echo.xunfei.ast.secret-key}
+    access-key-id: ${echo.xunfei.ast.access-key-id}
+  tts: # Text-To-Speech (语音合成) 配置 【https://console.xfyun.cn/services/uts】
     host: "cbm01.cn-huabei-1.xf-yun.com"
-    app-id: ${echo.xunfei.tts.app-id} # 占位符
-    api-key: ${echo.xunfei.tts.api-key} # 占位符
-    api-secret: ${echo.xunfei.tts.api-secret} # 占位符
+    app-id: ${echo.xunfei.tts.app-id}
+    api-key: ${echo.xunfei.tts.api-key}
+    api-secret: ${echo.xunfei.tts.api-secret}
     vcn: "x5_lingfeiyi_flow"
   knowledge:
-    app-id: ${echo.xunfei.knowledge.app-id} # 占位符
-    secret: ${echo.xunfei.knowledge.secret} # 占位符
+    app-id: ${echo.xunfei.knowledge.app-id}
+    secret: ${echo.xunfei.knowledge.secret}
     knowledge-base-name: "interview"
   face-score:
-    appid: ${echo.xunfei.face-score.appid} # 占位符
-    apikey: ${echo.xunfei.face-score.apikey} # 占位符
+    appid: ${echo.xunfei.face-score.appid}
+    apikey: ${echo.xunfei.face-score.apikey}

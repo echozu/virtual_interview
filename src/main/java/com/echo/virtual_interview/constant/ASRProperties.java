@@ -7,7 +7,7 @@ import org.springframework.context.annotation.Configuration;
 @Data
 @Configuration
 @ConfigurationProperties(prefix = "xunfei.rtasr")
-public class IflytekProperties {
+public class ASRProperties {
     private String appid;
     private String secretKey;
     private String host;

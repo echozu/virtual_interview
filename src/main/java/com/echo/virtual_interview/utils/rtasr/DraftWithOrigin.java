@@ -1,4 +1,4 @@
-package com.echo.virtual_interview.iflytek.ws;
+package com.echo.virtual_interview.utils.rtasr;
 
 import jakarta.validation.constraints.NotNull;
 import org.java_websocket.drafts.Draft;

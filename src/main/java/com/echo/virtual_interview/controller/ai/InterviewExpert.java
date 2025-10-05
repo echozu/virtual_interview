@@ -69,11 +69,8 @@ public class InterviewExpert {
         this.chatClient = ChatClient.builder(xunFeiChatModel)
 //                .defaultSystem(SYSTEM_PROMPT)  // 这里先不需要基础的聊天提示词，后面的client自己加即可
                 .defaultAdvisors(
-
                         // 自定义日志 Advisor
                         new MyLoggerAdvisor()
-
-
                         // 增强advisor（即再读一次，耗费token和时间，但更准确）
 //                        ,new ReReadingAdvisor()
                 )

@@ -42,7 +42,7 @@ public class InterviewWsController {
     @MessageMapping("/interview/process/audio/tts/{sessionId}")
     public void handleAudioChunkTTS(
             @DestinationVariable String sessionId,
-            @Payload AudioChunkDto chunkDto, //
+            @Payload AudioChunkDto chunkDto,
             @Header("user-id") String userIdStr) {
         try {
             Integer userId = Integer.parseInt(userIdStr);
@@ -51,7 +51,7 @@ public class InterviewWsController {
             byte[] audioData = Base64.getDecoder().decode(chunkDto.getAudio());
 
             log.trace("收到来自用户 {} 会话 {} 的音频数据，解码后大小: {} bytes", userId, sessionId, audioData.length);
-            asrProcessingService.processAudioChunkTTS(sessionId, userId, audioData);
+            asrProcessingService.processAudioChunkTTSWithAST(sessionId, userId, audioData);
         } catch (NumberFormatException e) {
             log.error("无效的用户ID格式: {}", userIdStr);
         } catch (IllegalArgumentException e) {
@@ -113,7 +113,7 @@ public class InterviewWsController {
             byte[] audioData = Base64.getDecoder().decode(chunkDto.getAudio());
 
             log.trace("收到来自用户 {} 会话 {} 的音频数据，解码后大小: {} bytes", userId, sessionId, audioData.length);
-            asrProcessingService.processAudioChunk(sessionId, userId, audioData);
+            asrProcessingService.processAudioChunkWithAST(sessionId, userId, audioData);
         } catch (NumberFormatException e) {
             log.error("无效的用户ID格式: {}", userIdStr);
         } catch (IllegalArgumentException e) {

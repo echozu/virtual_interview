@@ -14,6 +14,9 @@ target/
 # ===================================================================
 # IDEs: IntelliJ IDEA, Eclipse/STS, VS Code
 # 统一忽略所有主流IDE的配置文件
+
+src/main/resources/application-dev.yml
+src/main/resources/application-prod.yml
 # ===================================================================
 # IntelliJ IDEA
 .idea/

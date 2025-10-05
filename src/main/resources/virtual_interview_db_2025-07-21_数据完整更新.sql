@@ -120,20 +120,24 @@ UNLOCK TABLES;
 -- Table structure for table `chats`
 --
 
+--
+-- Table structure for table `chats`
+--
+
 DROP TABLE IF EXISTS `chats`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `chats` (
-  `chat_id` varchar(36) COLLATE utf8mb4_general_ci NOT NULL COMMENT '会话的唯一标识符，主键。推荐使用UUID格式，以保证全局唯一性。',
-  `user_id` bigint unsigned NOT NULL COMMENT '外键，关联到用户表(users)的主键ID，用于标识该会话属于哪个用户。',
-  `title` varchar(255) COLLATE utf8mb4_general_ci NOT NULL COMMENT '会话的标题，方便用户识别，此标题用户可以修改。',
-  `system_prompt` text COLLATE utf8mb4_general_ci COMMENT '系统级提示(System Prompt)，用于设定AI在该会话中的角色、背景或行为准则。',
-  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '会话的创建时间，在插入记录时默认为当前服务器时间。',
-  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '会话的最后更新时间。每当记录更新时，会自动更新为当前时间戳。主要用于会话列表的排序。',
-  `is_deleted` int DEFAULT '0' COMMENT '软删除标记,0表示为删除',
-  PRIMARY KEY (`chat_id`),
-  KEY `idx_userId_updated_at` (`user_id`,`updated_at` DESC),
-  CONSTRAINT `chats_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+                         `chat_id` varchar(36) COLLATE utf8mb4_general_ci NOT NULL COMMENT '会话的唯一标识符，主键。推荐使用UUID格式，以保证全局唯一性。',
+                         `user_id` bigint unsigned NOT NULL COMMENT '外键，关联到用户表(users)的主键ID，用于标识该会话属于哪个用户。',
+                         `title` varchar(255) COLLATE utf8mb4_general_ci NOT NULL COMMENT '会话的标题，方便用户识别，此标题用户可以修改。',
+                         `system_prompt` text COLLATE utf8mb4_general_ci COMMENT '系统级提示(System Prompt)，用于设定AI在该会话中的角色、背景或行为准则。',
+                         `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '会话的创建时间，在插入记录时默认为当前服务器时间。',
+                         `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '会话的最后更新时间。每当记录更新时，会自动更新为当前时间戳。主要用于会话列表的排序。',
+                         `is_deleted` int DEFAULT '0' COMMENT '软删除标记,0表示为删除',
+                         PRIMARY KEY (`chat_id`),
+                         KEY `idx_userId_updated_at` (`user_id`,`updated_at` DESC),
+                         CONSTRAINT `chats_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='聊天会话表';
 /*!40101 SET character_set_client = @saved_cs_client */;
 
@@ -155,14 +159,17 @@ DROP TABLE IF EXISTS `chats_messages`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `chats_messages` (
-  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '消息的唯一ID，设为自增主键。',
-  `chat_id` varchar(36) COLLATE utf8mb4_general_ci NOT NULL COMMENT '外键，关联到会话表(chats)的chatId，用于标识该消息属于哪个会话。',
-  `role` varchar(20) COLLATE utf8mb4_general_ci NOT NULL COMMENT '消息发送者的角色，例如 ''user'' (用户) 或 ''assistant''。',
-  `content` longtext COLLATE utf8mb4_general_ci NOT NULL COMMENT '消息的具体文本内容。',
-  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '消息的创建时间，在插入记录时默认为当前服务器时间。',
-  PRIMARY KEY (`id`),
-  KEY `idx_chatId_created_at` (`chat_id`,`created_at`),
-  CONSTRAINT `chats_messages_ibfk_1` FOREIGN KEY (`chat_id`) REFERENCES `chats` (`chat_id`) ON DELETE CASCADE
+                                  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '消息的唯一ID，设为自增主键。',
+                                  `chat_id` varchar(36) COLLATE utf8mb4_general_ci NOT NULL COMMENT '外键，关联到会话表(chats)的chatId，用于标识该消息属于哪个会话。',
+                                  `role` varchar(20) COLLATE utf8mb4_general_ci NOT NULL COMMENT '消息发送者的角色，例如 ''user'' (用户) 或 ''assistant''。',
+                                  `content` longtext COLLATE utf8mb4_general_ci NOT NULL COMMENT '消息的具体文本内容。',
+                                  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '消息的创建时间，在插入记录时默认为当前服务器时间。',
+                                  PRIMARY KEY (`id`),
+                                  KEY `idx_chatId_created_at` (`chat_id`,`created_at`),
+                                  CONSTRAINT `chats_messages_ibfk_1` FOREIGN KEY (`chat_id`)
+                                      REFERENCES `chats` (`chat_id`)
+                                      ON DELETE CASCADE
+                                      ON UPDATE CASCADE
 ) ENGINE=InnoDB AUTO_INCREMENT=96 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='存储每个会话中的具体聊天记录';
 /*!40101 SET character_set_client = @saved_cs_client */;
 

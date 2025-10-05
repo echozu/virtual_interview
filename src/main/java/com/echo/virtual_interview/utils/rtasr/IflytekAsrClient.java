@@ -1,6 +1,5 @@
 package com.echo.virtual_interview.utils.rtasr;
 
-import com.echo.virtual_interview.iflytek.util.EncryptUtil;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
