@@ -3,7 +3,7 @@
 -- Host: localhost    Database: virtual_interview_db
 -- ------------------------------------------------------
 -- Server version	8.0.36
-
+CREATE DATABASE  IF NOT EXISTS `virtual_interview_db` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci */ /*!80016 DEFAULT ENCRYPTION='N' */;
 /*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
 /*!40101 SET @OLD_CHARACTER_SET_RESULTS=@@CHARACTER_SET_RESULTS */;
 /*!40101 SET @OLD_COLLATION_CONNECTION=@@COLLATION_CONNECTION */;
@@ -18,6 +18,7 @@
 --
 -- Table structure for table `analysis_reports`
 --
+USE virtual_interview_db;
 
 DROP TABLE IF EXISTS `analysis_reports`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
