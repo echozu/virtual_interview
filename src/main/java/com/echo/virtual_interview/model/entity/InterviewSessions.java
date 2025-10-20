@@ -55,6 +55,9 @@ public class InterviewSessions implements Serializable {
     @SchemaProperty(name = "反馈模式('实时反馈', '模拟面试')")
     private String feedbackMode;
 
+    @SchemaProperty(name= "面试状态")
+    private String phase;
+
     @SchemaProperty(name = "面试综合得分")
     private BigDecimal overallScore;
     @SchemaProperty(name = "此场面试的整体分析[结合了每一轮的分析]")

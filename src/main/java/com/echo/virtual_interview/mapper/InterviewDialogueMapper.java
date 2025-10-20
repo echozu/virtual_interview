@@ -45,4 +45,6 @@ public interface InterviewDialogueMapper extends BaseMapper<InterviewDialogue> {
      */
     @Select("SELECT * FROM interview_dialogue WHERE session_id = #{sessionId} AND user_message IS NULL ORDER BY sequence DESC LIMIT 1")
     InterviewDialogue findLatestPendingDialogue(@Param("sessionId") String sessionId);
+
+    int countTurnsInPhase(@Param("sessionId") String sessionId, @Param("phase") String phase);
 }

@@ -1,6 +1,7 @@
 package com.echo.virtual_interview.service.impl;
 
 import com.echo.virtual_interview.adapater.ResumeAndChannelAdapter;
+import com.echo.virtual_interview.constant.InterviewPhase;
 import com.echo.virtual_interview.controller.ai.InterviewExpert;
 import com.echo.virtual_interview.mapper.InterviewDialogueMapper;
 import com.echo.virtual_interview.model.dto.interview.ResumeAndChannelAnalysisDTO;
@@ -10,6 +11,7 @@ import com.echo.virtual_interview.model.entity.InterviewDialogue;
 import com.echo.virtual_interview.model.entity.ResumeModule;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.Resource;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.RedisTemplate;
@@ -19,9 +21,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-import java.util.List;
+import java.util.*;
 import java.util.concurrent.TimeUnit;
-
+import java.util.stream.Collectors;
+import com.fasterxml.jackson.databind.ObjectMapper; // Jackson库用于转换JSON
+import org.jsoup.Jsoup; // Jsoup库用于清洗HTML
+import org.jsoup.safety.Safelist;
 /**
  * 异步处理简历和频道元数据的服务
  * 专门用于处理耗时操作，不阻塞主线程
@@ -48,8 +53,8 @@ public class AsyncMetadataService {
     private final RedisTemplate<String, String> redisTemplate; // 注入RedisTemplate
     private final ObjectMapper objectMapper; // 单独注入，避免重复创建
 
-
-
+    @Resource
+    private InterviewSessionsServiceImpl sessionsService;
     /**
      * 异步处理并存储简历和频道的提纯信息（含Redis+数据库双存储）
      * @param sessionId 面试会话ID
@@ -57,13 +62,13 @@ public class AsyncMetadataService {
      * @param resumeId 简历ID
      * @param channelId 频道ID
      */
-    @Async("metadataExecutor") // 指定专用线程池
-    @Transactional(rollbackFor = Exception.class) // 数据库操作事务保障
+    @Async("metadataExecutor")
+    @Transactional(rollbackFor = Exception.class)
     public void processAndStoreMetadata(String sessionId, Integer userId, Long resumeId, Long channelId) {
-        log.info("异步任务开始 - 处理元数据, sessionId: {}, userId: {}", sessionId, userId);
+        log.info("异步任务开始 [优化流程] - 处理元数据, sessionId: {}, userId: {}", sessionId, userId);
 
         try {
-            // 步骤1: 获取原始数据（简历+频道）
+            // 步骤1: 获取原始数据 (保持不变)
             ResumeDataDto resume = resumeService.getResumeByUserId(userId);
             if (resume == null) {
                 log.error("异步任务终止 - 未找到用户[{}]的简历, sessionId: {}", userId, sessionId);
@@ -77,52 +82,157 @@ public class AsyncMetadataService {
                 return;
             }
 
-            // 步骤2: AI提纯元数据
-            String metadataPrompt = buildMetadataPrompt(resume, resumeModules, channel);
-            ResumeAndChannelAnalysisDTO purifiedMetadata = interviewExpert.aiInterviewWithResumeAndChannelAnalysis(metadataPrompt);
-            if (purifiedMetadata == null) {
-                log.error("异步任务终止 - AI返回空提纯结果, sessionId: {}", sessionId);
-                return;
-            }
+            // 步骤2: [核心优化] 后端直接构建结构化、干净的元数据，不再调用AI提纯
+            String metadataJson = buildCleanMetadata(resume, resumeModules, channel);
 
-            // 步骤3: 转换元数据为带提示的JSON字符串
-            String metadataJson = convertMetadataToJson(purifiedMetadata);
-            if (metadataJson.contains("系统错误：元数据解析失败")) {
-                log.warn("异步任务警告 - 元数据JSON解析异常, sessionId: {}", sessionId);
-                // 解析失败仍存储（便于后续排查），但不中断流程
-            }
-
-            // 步骤4: 存储到Redis（带重试+过期时间）
+            // 步骤3: 存储到Redis (逻辑不变)
             boolean redisStoreSuccess = storeMetadataToRedis(sessionId, metadataJson);
 
-            // 步骤5: 存储到数据库（主存储，确保数据持久化）
-            InterviewDialogue metadataDialogue = new InterviewDialogue()
-                    .setSessionId(sessionId)
-                    .setSequence(0) // 0表示元数据轮次
-                    .setAiMessage("SYSTEM_METADATA") // 系统元数据标识
-                    .setUserMessage(metadataJson) // 存储JSON数据
-                    .setTurnAnalysis(null)
-                    .setTimestamp(LocalDateTime.now());
+            // 设置session新状态
+            sessionsService.updatePhase(sessionId, InterviewPhase.PROJECT_DEEP_DIVE);
 
-            int insertCount = dialogueMapper.insert(metadataDialogue);
-            if (insertCount > 0) {
-                log.info("异步任务成功 - 数据库元数据存储完成, sessionId: {}, Redis存储状态: {}",
-                        sessionId, redisStoreSuccess ? "成功" : "失败");
-            } else {
-                log.error("异步任务失败 - 数据库元数据插入失败, sessionId: {}", sessionId);
-                // 数据库失败时，删除Redis数据（避免数据不一致）
-                if (redisStoreSuccess) {
-                    deleteMetadataFromRedis(String.valueOf(channelId));
-                    log.info("异步任务补偿 - 数据库失败，已删除Redis元数据, sessionId: {}", sessionId);
+
+        } catch (Exception e) {
+            log.error("异步任务异常终止 - sessionId: {}", sessionId, e);
+            deleteMetadataFromRedis(sessionId); // 保持补偿逻辑
+        }
+    }
+
+    /**
+     * [新增辅助方法]
+     * 构建干净、结构化的元数据JSON字符串。
+     * @param resume 简历主信息
+     * @param modules 简历模块列表
+     * @param channel 频道（岗位）信息
+     * @return 包含简历和岗位信息的JSON字符串
+     */
+    private String buildCleanMetadata(ResumeDataDto resume, List<ResumeModule> modules, ChannelDetailDTO channel) {
+        Map<String, Object> metadata = new LinkedHashMap<>(); // 使用LinkedHashMap保持顺序
+
+        // 1. 添加岗位信息
+        Map<String, String> jobInfo = new LinkedHashMap<>();
+        jobInfo.put("岗位名称", channel.getTargetPosition());
+        jobInfo.put("岗位要求", channel.getDescription());
+        jobInfo.put("工作类型", channel.getJobType());
+        jobInfo.put("岗位标题",channel.getTitle());
+        metadata.put("应聘岗位信息", jobInfo);
+
+        // 2. 添加简历信息
+        Map<String, Object> resumeData = new LinkedHashMap<>();
+        resumeData.put("简历标题", resume.getBasicInfo().getTag());
+
+        // 按 module_type 分组处理
+        Map<String, List<ResumeModule>> groupedModules = modules.stream()
+                .sorted(Comparator.comparing(ResumeModule::getSort)) // 确保模块按sort排序
+                .collect(Collectors.groupingBy(ResumeModule::getModuleType));
+
+        // 处理基础信息 (BASIC_INFO)
+        if (groupedModules.containsKey("BASIC_INFO")) {
+            Map<String, String> basicInfo = groupedModules.get("BASIC_INFO").stream()
+                    .filter(m -> m.getItemKey() != null && !m.getItemKey().isEmpty())
+                    .collect(Collectors.toMap(
+                            ResumeModule::getItemKey,
+                            ResumeModule::getItemValue,
+                            (oldValue, newValue) -> newValue,
+                            LinkedHashMap::new
+                    ));
+            resumeData.put("基础信息", basicInfo);
+        }
+
+        // 处理其他模块
+        processSection(resumeData, groupedModules, "EDUCATION", "教育经历");
+        processSection(resumeData, groupedModules, "SKILLS", "相关技能");
+        processProjectSection(resumeData, groupedModules, "PROJECT", "项目经历"); // 项目经历有层级，单独处理
+        processSection(resumeData, groupedModules, "HONOR", "荣誉证书");
+        processSection(resumeData, groupedModules, "EVALUATION", "个人评价");
+
+        metadata.put("候选人简历", resumeData);
+
+        // 转换为JSON字符串
+        try {
+            return new ObjectMapper().writeValueAsString(metadata);
+        } catch (Exception e) {
+            log.error("元数据JSON转换失败", e);
+            return "{\"error\": \"系统错误：元数据解析失败\"}";
+        }
+    }
+
+    /**
+     * 处理通用的简历模块（教育、技能等）
+     */
+    private void processSection(Map<String, Object> resumeData, Map<String, List<ResumeModule>> groupedModules, String moduleType, String title) {
+        if (groupedModules.containsKey(moduleType)) {
+            List<Map<String, String>> sectionList = groupedModules.get(moduleType).stream()
+                    .map(m -> {
+                        Map<String, String> item = new LinkedHashMap<>();
+                        if (m.getSubject() != null && !m.getSubject().isEmpty()) item.put("标题", m.getSubject());
+                        if (m.getMajor() != null && !m.getMajor().isEmpty()) item.put("角色或专业", m.getMajor());
+                        if (m.getFromDate() != null && !m.getFromDate().isEmpty()) {
+                            String dateRange = m.getFromDate() + " - " + (m.getToNow() ? "至今" : m.getToDate());
+                            item.put("时间", dateRange);
+                        }
+                        if (m.getContent() != null && !m.getContent().isEmpty()) {
+                            // 核心清洗步骤
+                            item.put("描述", cleanHtmlContent(m.getContent()));
+                        }
+                        return item;
+                    }).collect(Collectors.toList());
+            resumeData.put(title, sectionList);
+        }
+    }
+
+    /**
+     * 单独处理有层级结构的项目经历
+     */
+    private void processProjectSection(Map<String, Object> resumeData, Map<String, List<ResumeModule>> groupedModules, String moduleType, String title) {
+        if (groupedModules.containsKey(moduleType)) {
+            List<ResumeModule> allProjects = groupedModules.get(moduleType);
+            Map<Long, Map<String, Object>> projectMap = new LinkedHashMap<>();
+            List<Map<String, Object>> topLevelProjects = new ArrayList<>();
+
+            // 先处理所有项目，并放入Map中，便于查找父项目
+            for (ResumeModule m : allProjects) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("项目名称", m.getSubject());
+                item.put("担任角色", m.getMajor());
+                String dateRange = m.getFromDate() + " - " + (m.getToNow() ? "至今" : m.getToDate());
+                item.put("时间", dateRange);
+                item.put("描述", cleanHtmlContent(m.getContent()));
+                item.put("子项目", new ArrayList<Map<String, Object>>()); // 预留子项目列表
+
+                projectMap.put(m.getId(), item);
+            }
+
+            // 遍历，将子项目挂载到父项目下
+            for (ResumeModule m : allProjects) {
+                if (m.getParentId() != null && m.getParentId() != 0 && projectMap.containsKey(m.getParentId())) {
+                    Map<String, Object> parentProject = projectMap.get(m.getParentId());
+                    ((List<Map<String, Object>>) parentProject.get("子项目")).add(projectMap.get(m.getId()));
+                } else {
+                    topLevelProjects.add(projectMap.get(m.getId()));
                 }
             }
 
-        } catch (Exception e) {
-            // 捕获所有异常，确保线程池不崩溃
-            log.error("异步任务异常终止 - sessionId: {}", sessionId, e);
-            // 异常补偿：删除已存储的Redis数据（避免脏数据）
-            deleteMetadataFromRedis(sessionId);
+            resumeData.put(title, topLevelProjects);
         }
+    }
+
+
+    /**
+     * 使用Jsoup清洗HTML内容，转换为纯文本。
+     * @param html HTML字符串
+     * @return 清洗后的纯文本
+     */
+    private String cleanHtmlContent(String html) {
+        if (html == null || html.isEmpty()) {
+            return "";
+        }
+        // 1. 将 <br> 和 </p> 替换为一个特殊标记，以便后续转换成换行符
+        String tempHtml = html.replaceAll("</p>", "BR_TAG").replaceAll("<br\\s*/?>", "BR_TAG");
+        // 2. 使用Jsoup移除所有HTML标签
+        String text = Jsoup.clean(tempHtml, Safelist.none());
+        // 3. 将特殊标记转换成换行符，并清理特殊字符如 &ensp;
+        return text.replaceAll("BR_TAG", "\n").replace("&ensp;", " ").trim();
     }
 
     /**

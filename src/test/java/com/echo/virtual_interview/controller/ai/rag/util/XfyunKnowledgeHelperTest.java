@@ -180,7 +180,7 @@ class XfyunKnowledgeHelperTest {
         // 1. 先列出所有知识库，找到要删除的那个的ID
         XfyunKnowledgeHelper.BaseResponse<Object> listResponse = helper.listKnowledgeBases(repoNameToDelete);
         // 注意：这里的listKnowledgeBases是模糊查询，我们需要精确匹配
-        // 为了简化，我们假设模糊查询返回的第一个就是目标，但在生产环境中需要更严谨的匹配
+        // 模糊查询返回的第一个就是目标，但在生产环境中需要更严谨的匹配
         // 此处需要根据实际返回的JSON结构进行解析，这里假设返回的是一个List<Map>
         @SuppressWarnings("unchecked")
         List<java.util.Map<String, String>> repos = (List<java.util.Map<String, String>>)((java.util.Map<String, Object>)listResponse.getData()).get("rows");

@@ -182,7 +182,8 @@ create table interview_dialogue
     turn_analysis   text                                null comment '该轮对话的分析(如：用户在回答这道题时，包含：1.眼神分析 2.情绪分析 3.回答与正确内容的分析【眼神飘忽不定,答案不尽人意....】)',
     turn_score      int                                 null comment '改论对话的分数（0-100）',
     turn_suggestion text                                null comment '该论对话的建议',
-    created_at      timestamp default CURRENT_TIMESTAMP not null comment '创建时间',
+    phase           varchar(20)                         null comment '面试状态',
+        created_at      timestamp default CURRENT_TIMESTAMP not null comment '创建时间',
     updated_at      timestamp default CURRENT_TIMESTAMP not null comment '更新时间'
 )
     comment '存储面试过程中的每一轮对话及初步分析';
@@ -205,7 +206,6 @@ create table interview_generated_reports
 create index idx_user_id
     on interview_generated_reports (user_id)
     comment '为根据用户查询报告创建索引';
-
 create table interview_sessions
 (
     id               varchar(255)                          not null comment '会话唯一ID'
@@ -220,7 +220,8 @@ create table interview_sessions
     overall_score    decimal(5, 2)                         null comment '面试综合得分',
     created_at       timestamp   default CURRENT_TIMESTAMP not null comment '创建时间',
     updated_at       timestamp   default CURRENT_TIMESTAMP not null comment '更新时间',
-    overall_analysis text                                  null comment '此场面试的整体分析[结合了每一轮的分析]'
+    overall_analysis text                                  null comment '此场面试的整体分析[结合了每一轮的分析]',
+    phase            varchar(20)                           null comment '面试过程的状态'
 )
     comment '记录每一次具体的面试实例';
 
@@ -232,6 +233,7 @@ create index idx_resume_id
 
 create index idx_user_id
     on interview_sessions (user_id);
+
 
 create table knowledge_base_questions
 (

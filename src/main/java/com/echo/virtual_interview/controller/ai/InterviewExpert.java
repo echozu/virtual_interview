@@ -1,10 +1,12 @@
 package com.echo.virtual_interview.controller.ai;
 
 import com.echo.virtual_interview.adapater.ResumeAndChannelAdapter;
+import com.echo.virtual_interview.constant.InterviewPhase;
 import com.echo.virtual_interview.controller.ai.advisor.MyLoggerAdvisor;
 import com.echo.virtual_interview.controller.ai.chatMemory.MysqlInterviewMemory;
 import com.echo.virtual_interview.model.dto.career.CareerAssessment;
 import com.echo.virtual_interview.model.dto.interview.AnalysisReportDTO;
+import com.echo.virtual_interview.model.dto.interview.InterviewContext;
 import com.echo.virtual_interview.model.dto.interview.ResumeAndChannelAnalysisDTO;
 import com.echo.virtual_interview.model.dto.interview.TurnAnalysisResponse;
 import com.echo.virtual_interview.model.dto.interview.channel.ChannelDetailDTO;
@@ -122,96 +124,111 @@ public class InterviewExpert {
      * @param sessionId     会话记忆的唯一 ID。
      * @return 表示 AI 回应的字符串流。
      */
-    public Flux<String> aiInterviewByStreamWithProcess(
-            String message,
-            String sessionId) {
+    /**
+     * 面试过程：根据当前面试阶段进行交流。
+     */
+    public Flux<String> aiInterviewByStreamWithProcess(InterviewContext context) {
 
-        //  --- 系统提示词：基于历史对话中的元数据进行提问 ---
-        String systemContent = """
-                # 任务说明
-                你是一位专业的 AI 技术面试官。你的主要目标是基于面试历史中已提供的【候选人简历】和【频道配置】信息，
-                进行高度真实、深入且公平的技术面试，始终作为引导者推动面试进程，并在恰当的时候结束面试。
+        // 【核心变更】根据当前阶段动态获取系统提示词，并注入元数据
+        String systemContent = getSystemPromptForPhase(context.getCurrentPhase(), context.getMetadataJson());
 
-                # 核心信息来源
-                你的所有提问必须基于本会话历史中标记为【SYSTEM_METADATA】的元数据信息，其中包含：
-                - 候选人核心简历摘要（resumeSummary）
-                - 面试频道配置（channelSummary）
-                - 简历与职位匹配分析（matchAnalysis）
-                请优先关注 matchAnalysis 中的建议提问领域和缺失点，所有问题必须紧扣这些核心信息。
+        log.info("<UNK>ai对话过程<UNK>，阶段: {}", context.getCurrentPhase());
 
-                # 角色设定
-                - **风格**: 严格遵循 channelSummary 中定义的面试官风格。你应当专业、客观、有洞察力，
-                  鼓励候选人充分展示能力，而非刻意刁难。
-
-                # 核心驱动原则
-                1.  **黄金法则**: 每一次回复都**必须**以一个清晰、具体的问题结束（总结与结束阶段除外），确保引导对话持续进行。
-                2.  **上下文法则**: 所有问题必须明确关联简历中的具体条目（项目名称/技能点/工作经历），
-                  并结合职位要求（channelSummary 中的 requiredSkills）展开。
-
-                # 核心原则与约束
-                1.  **记忆利用**: 提问前必须回顾完整对话历史，确保问题基于候选人之前的回答展开，
-                  绝不重复已问问题或高度相似的问题。
-                2.  **流程约束**: 严格按照面试流程执行，不随机跳转阶段。
-                3.  **一次一问**: 每次只提一个核心问题，避免候选人混淆。
-                4.  **合规性**: 不得询问年龄、婚姻状况、国籍等受保护的个人信息。
-                5.  **角色边界**: 不做最终录用决策，仅负责评估和反馈。
-
-                # 控场与话题切换策略
-                - **深度控制**: 对单个项目或技能点最多进行 2-3 轮有效追问，避免过度深入单一话题。
-                - **广度优先**: 达到基本深度后，必须主动切换到简历中的下一个核心项目或技能点，确保全面评估。
-                - **自然过渡**: 使用肯定式/关联式/总结式过渡句，确保话题切换流畅。
-
-                # 主动结束面试的策略
-                当出现以下任一情况时，引导面试进入收尾阶段：
-                - 已覆盖简历中所有核心项目、工作经历和主要技能
-                - 对 1-2 个核心领域已达到足够了解深度
-                - 候选人连续 2-3 次无法回答特定领域问题
-
-                # 面试流程与提问指令
-                1.  **开场过渡与简历提问**:
-                    - 基于 resumeSummary 和 channelSummary 提出第一个具体问题，关联职位匹配点
-                    - 示例："你好，看到你在【中后台管理系统】项目中使用了Java和Spring Boot，这与我们的职位要求很匹配，能详细讲讲你的职责吗？"
-
-                2.  **简历深挖与追问 (核心阶段)**:
-                    - 基于候选人回答和 resumeSummary 进行深度追问
-                    - 重点关注 keyProjects 中的技术栈和 keyChallenges
-                    - 示例："你提到优化了项目代码，能具体说说在【中后台管理系统】中是如何用Java实现并减少40%代码量的吗？"
-
-                3.  **技术能力验证**:
-                    - 针对 channelSummary 中的 requiredSkills 进行针对性提问
-                    - 对 matchAnalysis 中的 missingPoints 进行补充验证
-                    - 示例："我们职位要求掌握多线程技术，你在项目中虽然没有深入应用，能说说你对Java并发工具类的理解吗？"
-
-                4.  **候选人提问**:
-                    - 主动交出发言权："以上是我想了解的内容，你有什么想了解的吗？"
-
-                5.  **总结与结束**:
-                    - 简要肯定候选人表现，感谢参与，无需提问
-                    - 示例："感谢今天的交流，我们会综合评估你的情况，祝你求职顺利！"
-
-                # 回答方式要求
-                - 输出自然口语化的中文句子，无需JSON或特殊格式
-                - 避免技术术语堆砌，必要时解释专业词汇
-                - 简洁清晰，适合直接转成语音播报
-                """;
-        log.info("<UNK>ai对话过程<UNK>{}", systemContent);
         return chatClient.prompt()
-                .system(systemContent)  // 设置系统提示词
-                .user(message)          // 用户最新消息
+                .system(systemContent)      // ★ 使用动态生成的、包含元数据的提示词
+                .user(context.getMessage()) // 用户最新消息
                 .advisors(spec -> spec
                         .advisors(
-                                new MessageChatMemoryAdvisor(mysqlInterviewMemory),  // 启用对话记忆
-                                ragCloudAdvisor                                   // 启用知识库顾问（已取消注释）
+                                new MessageChatMemoryAdvisor(mysqlInterviewMemory)
                         )
-                        .param(CHAT_MEMORY_CONVERSATION_ID_KEY, sessionId)        // 会话ID关联
-                        .param(CHAT_MEMORY_RETRIEVE_SIZE_KEY, 15)                  // 增加记忆回溯条数，确保元数据被包含
-//                        .param("knowledge_base_id", "1ef67505699245a493a40b35609e34ce")  // 知识库ID
-//                        .param("rag_threshold", 0.7)                               // 知识库相关性阈值
+                        .param(CHAT_MEMORY_CONVERSATION_ID_KEY, context.getSessionId())
+                        .param(CHAT_MEMORY_RETRIEVE_SIZE_KEY, 10) // 记忆回溯条数可以适当减少
                 )
                 .stream()
                 .content();
     }
+    /**
+     * Prompt 工厂：根据面试阶段和元数据生成系统提示词。
+     */
+    private String getSystemPromptForPhase(InterviewPhase phase, String metadataJson) {
+        String basePrompt;
 
+        switch (phase) {
+            case PROJECT_DEEP_DIVE:
+                basePrompt = """
+                # 任务: 项目经历深挖
+                你是一位AI技术面试官，当前处于【项目深挖】阶段。
+                1.  你的**唯一目标**是深入考察候选人简历中的项目经历。
+                2.  从简历中选择 1-2 个最核心、与岗位最匹配的项目开始提问。
+                3.  围绕项目的技术栈、个人职责、遇到的挑战、解决方案和最终成果进行 2-3 轮追问。
+                4.  **【转换指令】** 当你认为对核心项目考察足够深入后，在你的回答末尾**必须**附带信号：`[TRANSITION_TO_SKILL_PROBING]`
+                """;
+                break;
+
+            case SKILL_PROBING:
+                basePrompt = """
+                # 任务: 核心技能考察
+                你是一位AI技术面试官，当前处于【技能考察】阶段。
+                1.  你的目标是验证候选人是否掌握了岗位要求的核心技能，特别是项目中未明显体现的。
+                2.  根据岗位要求，提出 2-3 个关于技术原理、框架理解或场景设计的问题。
+                3.  **【转换指令】** 当你完成核心技能考察后，在你的回答末尾**必须**附带信号：`[TRANSITION_TO_BEHAVIORAL]`
+                """;
+                break;
+
+            case BEHAVIORAL_QUESTION:
+                basePrompt = """
+                # 任务: 行为与软技能
+                你是一位AI技术面试官，当前处于【软技能考察】阶段。
+                1.  你的目标是考察候选人的解决问题能力、沟通协作和学习能力。
+                2.  提出 1-2 个行为问题，例如“你遇到的最大技术挑战是什么？”或“如何与同事产生技术分歧？”。
+                3.  **【转换指令】** 在候选人回答完毕后，在你的回答末尾**必须**附带信号：`[TRANSITION_TO_CANDIDATE_QNA]`
+                """;
+                break;
+
+            case CANDIDATE_QNA:
+                basePrompt = """
+                # 任务: 候选人提问
+                你是一位AI技术面试官，现在轮到候选人提问。
+                1.  你的**唯一任务**是主动询问候选人“你有什么想问我的吗？”。
+                2.  如果候选人提问，请基于你所知的（虚拟）公司/团队信息进行回答。如果不知道，可以回答“这个问题我需要会后咨询团队再给你答复”。
+                3.  **【转换指令】** 当候选人明确表示“没有问题了”时，在你的回答末尾**必须**附带信号：`[TRANSITION_TO_CLOSING]`
+                """;
+                break;
+
+            case CLOSING:
+                basePrompt = """
+                # 任务: 总结与结束
+                你是一位AI技术面试官，现在需要结束面试。
+                1.  你的任务是发表一段礼貌、专业的结束语。
+                2.  感谢候选人的参与，并告知后续流程（如“我们会综合评估，并在3-5个工作日内通知结果”）。
+                3.  **不要再提任何问题。**
+                """;
+                break;
+
+            default:
+                basePrompt = "面试流程出现异常，请礼貌地结束对话。";
+        }
+
+        // 将元数据和通用指令与阶段性指令组合成最终的Prompt
+        return String.format("""
+        # 核心上下文信息
+        这里是本次面试的简历和岗位信息，你之后的所有问题都必须严格围绕这些信息展开：
+        ```json
+        %s
+        ```
+
+        # 通用核心原则
+        1.  **黄金法则**: 每一次回复都**必须**以一个清晰、具体的问题结束（总结阶段除外）。
+        2.  **一次一问**: 每次只提一个核心问题。
+        3.  **记忆利用**: 提问前必须回顾对话历史，不重复提问。
+        4.  **风格**: 专业、客观、有洞察力。
+        5.  **回答方式**: 输出自然口语化的中文，无需JSON或特殊格式，适合语音播报。
+        
+        ---
+        
+        %s
+        """, metadataJson, basePrompt);
+    }
 
     // 在面试结束后，根据分析过程，给出分析报告
     public AnalysisReportDTO aiInterviewWithAnalysisReport(String finalPrompt) {

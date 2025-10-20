@@ -2,4 +2,10 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.echo.virtual_interview.mapper.InterviewDialogueMapper">
 
+    <select id="countTurnsInPhase" resultType="java.lang.Integer">
+        SELECT COUNT(*) 
+        FROM interview_dialogue id
+        JOIN interview_sessions `is` ON id.session_id = `is`.id
+        WHERE id.session_id = #{sessionId} AND `is`.phase = #{phase}
+    </select>
 </mapper>

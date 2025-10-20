@@ -110,10 +110,10 @@ echo:
 
 
 xunfei:
-  api: # 大模型配置
+  api: # 大模型配置 https://console.xfyun.cn/services/bm3
     key: ${echo.xunfei.api.key}
     url: "https://spark-api-open.xf-yun.com/v1/chat/completions"
-    model: "pro-128k"
+    model: "Pro"
   rtasr: # speech-to-Text 语音转写 【https://console.xfyun.cn/services/rta】
     appid: ${echo.xunfei.rtasr.appid}
     secret-key: ${echo.xunfei.rtasr.secret-key}

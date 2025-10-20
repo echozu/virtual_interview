@@ -54,6 +54,9 @@ public class InterviewDialogue implements Serializable {
 
     @SchemaProperty(name = "该轮对话的分析(如：用户在回答这道题时，包含：1.眼神分析 2.情绪分析 3.回答与正确内容的分析【眼神飘忽不定,答案不尽人意....】)")
     private String turnAnalysis;
+    @SchemaProperty(name = "面试状态")
+    private String phase;
+
 
 
 }

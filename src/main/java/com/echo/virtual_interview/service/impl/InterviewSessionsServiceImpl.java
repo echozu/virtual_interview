@@ -1,6 +1,8 @@
 package com.echo.virtual_interview.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.echo.virtual_interview.common.ErrorCode;
+import com.echo.virtual_interview.constant.InterviewPhase;
 import com.echo.virtual_interview.context.UserIdContext;
 import com.echo.virtual_interview.controller.ai.InterviewExpert;
 import com.echo.virtual_interview.exception.BusinessException;
@@ -37,4 +39,11 @@ import java.util.Optional;
 @Slf4j
 public class InterviewSessionsServiceImpl extends ServiceImpl<InterviewSessionsMapper, InterviewSessions>
         implements IInterviewSessionsService {
+
+    @Override
+    public void updatePhase(String sessionId, InterviewPhase nextPhase) {
+        InterviewSessions session = new InterviewSessions();
+        session.setPhase(nextPhase.name());
+        this.update(session, new LambdaQueryWrapper<InterviewSessions>().eq(InterviewSessions::getId, sessionId));
+    }
 }

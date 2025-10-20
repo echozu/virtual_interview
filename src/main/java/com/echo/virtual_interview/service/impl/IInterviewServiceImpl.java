@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.echo.virtual_interview.adapater.ResumeAndChannelAdapter;
 import com.echo.virtual_interview.common.ErrorCode;
+import com.echo.virtual_interview.constant.DuplicateUserMessageException;
+import com.echo.virtual_interview.constant.InterviewPhase;
 import com.echo.virtual_interview.context.UserIdContext;
 import com.echo.virtual_interview.controller.ai.InterviewExpert;
 import com.echo.virtual_interview.exception.BusinessException;
@@ -11,6 +13,7 @@ import com.echo.virtual_interview.mapper.*;
 import com.echo.virtual_interview.model.dto.experience.InterviewHistoryDTO;
 import com.echo.virtual_interview.model.dto.history.InterviewHistoryCardDTO;
 import com.echo.virtual_interview.model.dto.interview.AnalysisReportDTO;
+import com.echo.virtual_interview.model.dto.interview.InterviewContext;
 import com.echo.virtual_interview.model.dto.interview.ResumeAndChannelAnalysisDTO;
 import com.echo.virtual_interview.model.dto.interview.TurnAnalysisResponse;
 import com.echo.virtual_interview.model.dto.interview.audio.AudioResponseDto;
@@ -29,6 +32,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
@@ -43,6 +48,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -88,10 +94,16 @@ public class IInterviewServiceImpl implements IInterviewService {
     private TtsService ttsService;
     @Resource
     private SimpMessagingTemplate messagingTemplate; // 2. 注入 SimpMessagingTemplate
+    private final RedisTemplate<String, String> redisTemplate; // 注入RedisTemplate
+
+    public IInterviewServiceImpl(RedisTemplate<String, String> redisTemplate) {
+        this.redisTemplate = redisTemplate;
+    }
+    private static final int MAX_TURNS_PER_PHASE = 6; // 每个阶段最多进行6轮对话的兜底策略
 
     /**
-     * 【核心重构】面试核心业务流程。
-     * 此方法现在只负责定义一个完整的、从“接收用户消息”到“返回AI回复流”的响应式工作流。
+     * 面试核心业务流程。
+     * 此方法现在只负责定义一个完整的、从"接收用户消息"到"返回AI回复流"的响应式工作流。
      * 它不再直接执行任何操作，而是返回一个包含所有业务逻辑的 Flux，由调用者（AsrProcessingService）来订阅并触发执行。
      *
      * @param message   用户的完整回答文本。
@@ -101,70 +113,142 @@ public class IInterviewServiceImpl implements IInterviewService {
      */
     @Override
     public Flux<String> interviewProcess(String message, String sessionId, Integer userId) {
-        // 【步骤A - 承上】: 更新上一轮对话的用户回答。
-        // 使用 Mono.fromRunnable 将同步的数据库操作包装成一个响应式类型，并确保它在流的开始执行。
-        Mono<InterviewDialogue> updatePreviousTurnMono = Mono.fromCallable(() -> {
-            InterviewDialogue pendingDialogue = dialogueMapper.findLatestPendingDialogue(sessionId);
-            if (pendingDialogue == null) {
-                // 如果没有等待中的AI提问，这是一个严重的业务流程错误。
-                log.error("严重错误：在会话 {} 中收到用户消息，但没有找到待处理的AI提问！", sessionId);
+        // 【步骤A - 承上 & 状态准备】
+        Mono<InterviewContext> contextMono = Mono.fromCallable(() -> {
+            // 1. 获取当前会话的状态
+            InterviewSessions session = sessionsMapper.selectById(sessionId);
+            if (session == null) {
+                log.error("严重错误：会话 {} 不存在！", sessionId);
                 throw new IllegalStateException("对话状态异常，无法处理您的消息。");
             }
+
+            // 2. 处理 phase 可能为 null 的情况
+            String phase = session.getPhase();
+            if (phase == null || phase.isEmpty()) {
+                phase = InterviewPhase.PROJECT_DEEP_DIVE.name();
+                session.setPhase(phase);
+                sessionsMapper.updateById(session);
+            }
+            InterviewPhase currentPhase = InterviewPhase.valueOf(phase);
+
+            // 3. 从 Redis 获取简历元数据
+            String metadataJson = redisTemplate.opsForValue().get("interview:metadata:" + sessionId);
+            if (metadataJson == null || metadataJson.isEmpty()) {
+                log.error("严重错误：无法从 Redis 获取会话 {} 的元数据！", sessionId);
+                throw new IllegalStateException("面试上下文丢失，无法继续。");
+            }
+
+            // 4. 获取当前阶段的对话轮数
+            int turnsInCurrentPhase = dialogueMapper.countTurnsInPhase(sessionId, currentPhase.name());
+
+            // 5. 检查是否有待处理的 AI 提问
+            InterviewDialogue pendingDialogue = dialogueMapper.findLatestPendingDialogue(sessionId);
+            if (pendingDialogue == null) {
+                log.warn("会话 {} 收到用户消息，但无待回答的 AI 提问（可能为重复消息），已忽略。内容: {}", sessionId, message);
+                throw new DuplicateUserMessageException("重复或无效用户消息");
+            }
+
+            // 6. 更新用户回答
             pendingDialogue.setUserMessage(message);
             dialogueMapper.updateById(pendingDialogue);
-            log.info("已更新面试会话 {} 的第 {} 轮对话，用户回答已存入。", sessionId, pendingDialogue.getSequence());
+            log.info("已更新会话 {} 第 {} 轮的用户回答。", sessionId, pendingDialogue.getSequence());
 
-            // 启动异步分析任务 (这个是旁路任务，不影响主流程)
+            // 7. 启动异步分析任务（注意：此方法应是非阻塞的）
             performTurnAnalysisAsync(pendingDialogue);
 
-            return pendingDialogue;
-        }).subscribeOn(Schedulers.boundedElastic()); // 【并发模型】将数据库操作切换到专用的工作线程池，避免阻塞调用者线程。
+            return new InterviewContext(message, sessionId, userId, currentPhase, metadataJson, turnsInCurrentPhase);
+        }).subscribeOn(Schedulers.boundedElastic());
 
-        // 【步骤B - 启下】: 请求AI生成新问题。
-        // 定义一个获取AI回复流的Mono。使用defer使其懒加载，只有在被订阅时才执行。
-        Mono<Flux<String>> getAiStreamMono = Mono.defer(() -> {
-            log.info("用户 (sessionId: {}) 发送消息: {}，准备请求AI生成下一轮问题...", sessionId, message);
-            // 获取上下文信息
+        // 【步骤B + C - 请求AI并处理响应】
+        return contextMono
+                .flatMapMany(context -> {
+                    // 请求 AI 流式响应
+                    Flux<String> aiStream = interviewExpert.aiInterviewByStreamWithProcess(context);
 
-            // 调用AI专家获取流
-            return Mono.just(interviewExpert.aiInterviewByStreamWithProcess(message, sessionId));
-        });
+                    // 收集完整响应用于后续处理
+                    AtomicReference<StringBuilder> responseRef = new AtomicReference<>(new StringBuilder());
 
-        // 【关键修复】使用 .then() 和 .flatMapMany() 正确地将步骤A和步骤B串联起来。
-        // 1. 首先执行 updatePreviousTurnMono (更新上一轮)
-        // 2. .then(getAiStreamMono) 在上一步完成后，执行 getAiStreamMono (获取AI流)
-        // 3. .flatMapMany(flux -> flux) 将 Mono<Flux<String>> 扁平化为 Flux<String>
-        return updatePreviousTurnMono
-                .then(getAiStreamMono)
-                .flatMapMany(flux -> {
-                    // 【设计模式改进】将AI回复的存储逻辑也移到这里，在流结束时执行。
-                    StringBuilder aiResponseCollector = new StringBuilder();
-                    return flux
-                            .doOnNext(aiResponseCollector::append)
+                    return aiStream
+                            .doOnNext(chunk -> responseRef.get().append(chunk))
                             .doOnComplete(() -> {
-                                String fullAiResponse = aiResponseCollector.toString().trim();
+                                String fullAiResponse = responseRef.get().toString().trim();
                                 if (fullAiResponse.isEmpty()) {
-                                    log.warn("AI为会话 {} 生成的响应为空，不创建新的对话轮次。", sessionId);
+                                    log.warn("AI为会话 {} 生成的响应为空。", sessionId);
                                     return;
                                 }
-                                // 创建并插入代表新一轮AI提问的记录
+
+                                // 解析下一阶段
+                                InterviewPhase nextPhase = parseNextPhaseFromResponse(fullAiResponse, context);
+                                String cleanAiResponse = stripSignalFromResponse(fullAiResponse);
+
+                                // 存储新的 AI 提问
                                 Integer maxSequence = dialogueMapper.getMaxSequence(sessionId);
                                 InterviewDialogue newDialogue = new InterviewDialogue();
                                 newDialogue.setSessionId(sessionId);
                                 newDialogue.setSequence(maxSequence == null ? 1 : maxSequence + 1);
-                                newDialogue.setAiMessage(fullAiResponse);
-                                newDialogue.setUserMessage(null);
+                                newDialogue.setAiMessage(cleanAiResponse);
+                                newDialogue.setPhase(nextPhase.name());
                                 newDialogue.setTimestamp(LocalDateTime.now());
-                                try {
-                                    dialogueMapper.insert(newDialogue);
-                                    log.info("成功为会话 {} 创建了第 {} 轮新对话。", sessionId, newDialogue.getSequence());
-                                } catch (Exception e) {
-                                    log.error("为会话 {} 创建新对话失败！", sessionId, e);
+                                dialogueMapper.insert(newDialogue);
+                                log.info("成功为会话 {} 创建了第 {} 轮新对话，阶段为: {}", sessionId, newDialogue.getSequence(), nextPhase);
+
+                                // 阶段变更？更新主会话
+                                if (nextPhase != context.getCurrentPhase()) {
+                                    sessionsService.updatePhase(sessionId, nextPhase);
+                                    log.info("会话 {} 状态已从 {} 更新为 {}", sessionId, context.getCurrentPhase(), nextPhase);
                                 }
-                            });
+                            })
+                            .onErrorStop(); // 确保 doOnComplete 在错误时不执行
                 })
-                // 【并发模型】同样，将整个AI请求和后续数据库操作都放在工作线程池上执行
-                .subscribeOn(Schedulers.boundedElastic());
+                .onErrorResume(DuplicateUserMessageException.class, e -> {
+                    // 重复消息：返回空流，不触发 AI，不说话
+                    log.debug("忽略重复消息，返回空响应流");
+                    return Flux.empty();
+                })
+                .onErrorMap(throwable -> {
+                    // 其他异常包装为运行时异常，避免静默失败
+                    log.error("面试流程执行异常，sessionId: {}", sessionId, throwable);
+                    return new IllegalStateException("面试处理失败，请稍后重试。", throwable);
+                })
+                .subscribeOn(Schedulers.boundedElastic()); // 确保整个链在工作线程执行
+    }
+
+    /**
+     * 解析AI的回复以决定下一个面试阶段。
+     */
+    private InterviewPhase parseNextPhaseFromResponse(String fullResponse, InterviewContext context) {
+        if (fullResponse.contains("[TRANSITION_TO_SKILL_PROBING]")) {
+            return InterviewPhase.SKILL_PROBING;
+        }
+        if (fullResponse.contains("[TRANSITION_TO_BEHAVIORAL]")) {
+            return InterviewPhase.BEHAVIORAL_QUESTION;
+        }
+        if (fullResponse.contains("[TRANSITION_TO_CANDIDATE_QNA]")) {
+            return InterviewPhase.CANDIDATE_QNA;
+        }
+        if (fullResponse.contains("[TRANSITION_TO_CLOSING]")) {
+            return InterviewPhase.CLOSING;
+        }
+        if (context.getCurrentPhase() == InterviewPhase.CLOSING) {
+            return InterviewPhase.COMPLETED;
+        }
+
+        // 兜底策略：如果在一个阶段停留太久，强制进入下一阶段
+        if (context.getTurnsInCurrentPhase() + 1 >= MAX_TURNS_PER_PHASE) {
+            log.warn("会话 {} 在阶段 {} 已达 {} 轮，触发兜底策略，强制进入下一阶段。",
+                    context.getSessionId(), context.getCurrentPhase(), MAX_TURNS_PER_PHASE);
+            return context.getCurrentPhase().next();
+        }
+
+        // 默认保持当前阶段
+        return context.getCurrentPhase();
+    }
+
+    /**
+     * 从AI回复中移除所有 [TRANSITION_TO_...] 信号。
+     */
+    private String stripSignalFromResponse(String fullResponse) {
+        return fullResponse.replaceAll("\\[TRANSITION_TO_.*?\\]", "").trim();
     }
     /**
      * 异步执行对单轮对话的AI分析，并将结果更新回数据库。
@@ -183,7 +267,7 @@ public class IInterviewServiceImpl implements IInterviewService {
             try {
                 log.info("启动对会话 {} 第 {} 轮的异步分析...", completedDialogue.getSessionId(), completedDialogue.getSequence());
 
-                // 1. 构建分析专用的提示词 (新版prompt，要求返回JSON)
+                // 1. 构建分析专用的提示词
                 String analysisPrompt = buildTurnAnalysisPrompt(
                         completedDialogue.getAiMessage(),
                         completedDialogue.getUserMessage()
@@ -213,13 +297,7 @@ public class IInterviewServiceImpl implements IInterviewService {
         });
     }
 
-    /**
-     * 构建用于单轮对话分析的AI提示词
-     *
-     * @param question 面试官提出的问题
-     * @param answer   候选人的回答
-     * @return 构造好的完整提示词
-     */
+
     /**
      * 构建用于单轮对话分析的AI提示词，要求AI以结构化的JSON格式返回结果。
      *
@@ -278,7 +356,8 @@ public class IInterviewServiceImpl implements IInterviewService {
                 .setResumeId(resumeId)
                 .setEndedAt(LocalDateTime.now())
                 .setStartedAt(LocalDateTime.now())
-                .setStatus("进行中");
+                .setStatus("进行中")
+                .setPhase(InterviewPhase.PROJECT_DEEP_DIVE.name());
 
         interviewSessionsMapper.insert(session);
         // 异步处理元数据存储，不阻塞当前请求
@@ -538,8 +617,9 @@ public class IInterviewServiceImpl implements IInterviewService {
     }
 
     private static final String FIRST_GREETING_TEXT = "您好！我是本次【%s】公司【%s】岗位面试的AI面试官，" +
-            "接下来将由我主持本次技术面试。为了更全面地了解你的背景与岗位的匹配度，麻烦先做个1-2分钟的自我介绍吧——可以重点说说你的专业方向、相关项目经历，或者你认为和这个岗位最相关的技能优势~";
+            "接下来将由我主持本次技术面试。~";
     /**
+     * 为了更全面地了解你的背景与岗位的匹配度，麻烦先做个1-2分钟的自我介绍吧——可以重点说说你的专业方向、相关项目经历，或者你认为和这个岗位最相关的技能优势
      * 为指定的面试会话生成开场白，并通过WebSocket将语音推送给用户。
      * 此方法是异步的，会立即返回。
      *
@@ -663,7 +743,7 @@ public class IInterviewServiceImpl implements IInterviewService {
             InterviewHistoryCardDTO dto = new InterviewHistoryCardDTO();
             dto.setId(session.getId());
 
-            // 【重要修复】增加对 startedAt 字段的空值判断，防止NullPointerException
+            // 增加对 startedAt 字段的空值判断，防止NullPointerException
             // 如果 startedAt 为空，则使用 createdAt 作为备用日期
             LocalDateTime interviewTime = session.getStartedAt() != null ? session.getStartedAt() : session.getCreatedAt();
             if (interviewTime != null) {
@@ -731,7 +811,7 @@ public class IInterviewServiceImpl implements IInterviewService {
      * 将固定的开场白作为第一轮对话存入数据库
      *
      * @param sessionId 面试会话ID
-
+     * @return 是否已存在对话记录
      */
     private boolean saveFirstGreetingToDatabase(String sessionId) {
         Integer maxSequence = dialogueMapper.getMaxSequence(sessionId);
@@ -739,22 +819,23 @@ public class IInterviewServiceImpl implements IInterviewService {
             log.warn("会话 {} 已存在对话记录，不再插入元数据和开场白。", sessionId);
             return true;
         }
-         // 存储开场白以保证流程能继续
-            try {
-                InterviewDialogue fallbackDialogue = new InterviewDialogue();
-                fallbackDialogue.setSessionId(sessionId);
-                fallbackDialogue.setSequence(1);
-                String finalGreetingText = getFinalGreetingText(sessionId);
-                fallbackDialogue.setAiMessage(finalGreetingText);
-                fallbackDialogue.setUserMessage(null);
-                fallbackDialogue.setTimestamp(LocalDateTime.now());
-                dialogueMapper.insert(fallbackDialogue);
-                log.warn("已为面试 {} 存入 fallback 开场白。", sessionId);
-            } catch (Exception ex) {
-                log.error("存储 fallback 开场白失败，sessionId: {}", sessionId, ex);
-            }
+        // 存储开场白以保证流程能继续
+        try {
+            InterviewDialogue fallbackDialogue = new InterviewDialogue();
+            fallbackDialogue.setSessionId(sessionId);
+            fallbackDialogue.setSequence(1);
+            String finalGreetingText = getFinalGreetingText(sessionId);
+            fallbackDialogue.setAiMessage(finalGreetingText);
+            fallbackDialogue.setUserMessage(null);
+            fallbackDialogue.setTimestamp(LocalDateTime.now());
+            dialogueMapper.insert(fallbackDialogue);
+            log.warn("已为面试 {} 存入 fallback 开场白。", sessionId);
+            return false;
+        } catch (Exception ex) {
+            log.error("存储 fallback 开场白失败，sessionId: {}", sessionId, ex);
             return false;
         }
+    }
 
 
 

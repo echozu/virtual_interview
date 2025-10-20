@@ -23,7 +23,9 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -106,7 +108,12 @@ public class AsrProcessingService {
     private static final String DEST_AI_TRANSCRIPT = "/queue/interview/transcript.assistant";
     @Autowired
     private TtsService ttsService; // 注入语音合成服务
-
+    // 用于防止 onCloseCallback 重复执行业务逻辑的标志位
+    private final Map<String, AtomicBoolean> hasProcessedFlags = new ConcurrentHashMap<>();
+    // 用于防止 cleanupSessionResources 递归或并发执行的锁
+    private final Set<String> cleaningUpSessions = ConcurrentHashMap.newKeySet();
+    // 用于防止 interviewProcess 并发执行的锁
+    private final Set<String> processingSessions = ConcurrentHashMap.newKeySet();
     /**
      * 构造函数
      * 初始化ASR处理服务，设置核心线程池大小，初始化依赖组件
@@ -223,11 +230,19 @@ public class AsrProcessingService {
      * @param userId 用户ID，标识当前用户
      * @return 已连接的IflytekAsrClient实例，连接失败则返回null
      */
+    /**
+     * 创建并连接ASR客户端（常规模式）
+     * 1. 初始化幂等性标志位 hasProcessedFlags
+     * 2. 在 onCloseCallback 中增加幂等性检查
+     * 3. 移除 catch 块中的 cleanupSessionResources 调用，改为向上抛出异常
+     */
     private IflytekAsrClient createAndConnectClientWithASR(String sessionId, Integer userId) {
         log.info("为会话 {} 创建新的讯飞ASR客户端及相关资源（常规模式）", sessionId);
 
         transcriptBuffers.put(sessionId, new StringBuilder());
         audioQueues.put(sessionId, new LinkedBlockingQueue<>());
+        // 【新增】初始化处理标志位为 false
+        hasProcessedFlags.put(sessionId, new AtomicBoolean(false));
 
         try {
             String url = IflytekAsrClient.getHandshakeUrl(
@@ -246,6 +261,14 @@ public class AsrProcessingService {
             };
 
             Runnable onCloseCallback = () -> {
+                // 【新增】幂等性检查，确保业务逻辑只被执行一次
+                AtomicBoolean hasProcessed = hasProcessedFlags.get(sessionId);
+                if (hasProcessed == null || !hasProcessed.compareAndSet(false, true)) {
+                    log.warn("会话 {} 的业务逻辑已被触发或正在触发，忽略本次常规模式的回调。", sessionId);
+                    cleanupSessionResources(sessionId); // 仍然尝试清理，以防是重复的客户端实例
+                    return;
+                }
+
                 log.info("ASR连接关闭，开始处理会话 {} 的完整转写结果并清理资源。", sessionId);
                 StringBuilder finalTranscriptBuilder = transcriptBuffers.get(sessionId);
                 String fullText = (finalTranscriptBuilder != null) ? finalTranscriptBuilder.toString().trim() : "";
@@ -276,13 +299,10 @@ public class AsrProcessingService {
                     try {
                         BlockingQueue<byte[]> queue = audioQueues.get(sessionId);
                         IflytekAsrClient currentClient = activeAsrClients.get(sessionId);
-
                         if (currentClient == null || !currentClient.isOpen() || queue == null) {
                             return;
                         }
-
                         byte[] chunk = queue.take();
-
                         if (chunk == END_OF_STREAM_MARKER) {
                             log.info("检测到会话 {} 的结束标记，正在发送最后的数据帧并停止任务。", sessionId);
                             currentClient.sendEnd();
@@ -304,22 +324,17 @@ public class AsrProcessingService {
                         }
                     }
                 }, 40, 40, TimeUnit.MILLISECONDS);
-
                 sendingTasks.put(sessionId, task);
                 return client;
             } else {
-                log.error("讯飞ASR客户端连接失败. SessionID: {}", sessionId);
-                cleanupSessionResources(sessionId);
-                return null;
+                // 【修改点】不在这里清理，而是抛出异常
+                throw new IllegalStateException("讯飞ASR客户端连接失败. SessionID: " + sessionId);
             }
-
         } catch (Exception e) {
-            log.error("创建讯飞ASR客户端时发生严重异常. SessionID: {}", sessionId, e);
-            cleanupSessionResources(sessionId);
-            return null;
+            // 【修改点】将任何异常包装后向上抛出
+            throw new RuntimeException("创建讯飞ASR客户端时发生严重异常. SessionID: " + sessionId, e);
         }
     }
-
     /**
      * 创建并连接AST客户端（常规模式）
      * 为指定会话创建讯飞AST客户端，建立连接，设置消息回调和关闭回调
@@ -333,9 +348,10 @@ public class AsrProcessingService {
 
         transcriptBuffers.put(sessionId, new StringBuilder());
         audioQueues.put(sessionId, new LinkedBlockingQueue<>());
+        // 【新增】初始化处理标志位为 false
+        hasProcessedFlags.put(sessionId, new AtomicBoolean(false));
 
         try {
-            // 创建消息回调：处理实时识别结果
             Consumer<String> onMessageCallback = (transcribedText) -> {
                 StringBuilder buffer = transcriptBuffers.get(sessionId);
                 if (StringUtils.hasText(transcribedText) && buffer != null) {
@@ -344,8 +360,15 @@ public class AsrProcessingService {
                 }
             };
 
-            // 创建关闭回调
             Runnable onCloseCallback = () -> {
+                // 【新增】幂等性检查
+                AtomicBoolean hasProcessed = hasProcessedFlags.get(sessionId);
+                if (hasProcessed == null || !hasProcessed.compareAndSet(false, true)) {
+                    log.warn("会话 {} 的业务逻辑已被触发或正在触发，忽略本次常规模式的回调。", sessionId);
+                    cleanupSessionResources(sessionId);
+                    return;
+                }
+
                 log.info("AST连接关闭，开始处理会话 {} 的完整转写结果并清理资源。", sessionId);
                 StringBuilder finalTranscriptBuilder = transcriptBuffers.get(sessionId);
                 String fullText = (finalTranscriptBuilder != null) ? finalTranscriptBuilder.toString().trim() : "";
@@ -366,7 +389,6 @@ public class AsrProcessingService {
                 cleanupSessionResources(sessionId);
             };
 
-            // 创建新的转写客户端
             XunfeiAstClient client = new XunfeiAstClient(
                     astProperties.getAppid(),
                     astProperties.getAccessKeyId(),
@@ -375,23 +397,17 @@ public class AsrProcessingService {
                     onCloseCallback
             );
 
-            // 连接服务
             boolean connected = client.connect();
             if (connected) {
                 log.info("讯飞AST客户端连接成功，启动定时发送任务。SessionID: {}", sessionId);
-
-                // 启动音频发送任务
                 ScheduledFuture<?> task = sendingScheduler.scheduleAtFixedRate(() -> {
                     try {
                         BlockingQueue<byte[]> queue = audioQueues.get(sessionId);
                         XunfeiAstClient currentClient = activeAstClients.get(sessionId);
-
                         if (currentClient == null || !currentClient.isOpen() || queue == null) {
                             return;
                         }
-
                         byte[] chunk = queue.take();
-
                         if (chunk == END_OF_STREAM_MARKER) {
                             log.info("检测到会话 {} 的结束标记，正在发送最后的数据帧并停止任务。", sessionId);
                             currentClient.sendEnd();
@@ -413,22 +429,17 @@ public class AsrProcessingService {
                         }
                     }
                 }, 40, 40, TimeUnit.MILLISECONDS);
-
                 sendingTasks.put(sessionId, task);
                 return client;
             } else {
-                log.error("讯飞AST客户端连接失败. SessionID: {}", sessionId);
-                cleanupSessionResources(sessionId);
-                return null;
+                // 【修改点】抛出异常
+                throw new IllegalStateException("讯飞AST客户端连接失败. SessionID: " + sessionId);
             }
-
         } catch (Exception e) {
-            log.error("创建讯飞AST客户端时发生严重异常. SessionID: {}", sessionId, e);
-            cleanupSessionResources(sessionId);
-            return null;
+            // 【修改点】抛出异常
+            throw new RuntimeException("创建讯飞AST客户端时发生严重异常. SessionID: " + sessionId, e);
         }
     }
-
     /**
      * 创建并连接ASR客户端（TTS流式响应模式）
      * 为指定会话创建讯飞ASR客户端，建立WebSocket连接，设置消息回调和关闭回调
@@ -658,34 +669,44 @@ public class AsrProcessingService {
      * 释放会话相关的所有资源
      * @param sessionId 会话ID，用于标识唯一会话
      */
+
     private void cleanupSessionResources(String sessionId) {
-        log.info("正在清理会话 {} 的所有资源...", sessionId);
-
-        ScheduledFuture<?> task = sendingTasks.remove(sessionId);
-        if (task != null) {
-            task.cancel(true);
+        // 防止递归调用
+        if (!cleaningUpSessions.add(sessionId)) {
+            return; // 已经在清理过程中
         }
 
-        // 清理ASR客户端
-        IflytekAsrClient asrClient = activeAsrClients.remove(sessionId);
-        if (asrClient != null && asrClient.isOpen()) {
-            asrClient.close();
+        try {
+            log.info("正在清理会话 {} 的所有资源...", sessionId);
+
+            ScheduledFuture<?> task = sendingTasks.remove(sessionId);
+            if (task != null) {
+                task.cancel(true);
+            }
+
+            // 清理ASR客户端
+            IflytekAsrClient asrClient = activeAsrClients.remove(sessionId);
+            if (asrClient != null && asrClient.isOpen()) {
+                asrClient.close();
+            }
+
+            // 清理AST客户端
+            XunfeiAstClient astClient = activeAstClients.remove(sessionId);
+            if (astClient != null && astClient.isOpen()) {
+                astClient.close();
+            }
+
+            BlockingQueue<byte[]> queue = audioQueues.remove(sessionId);
+            if (queue != null) {
+                queue.clear();
+            }
+
+            transcriptBuffers.remove(sessionId);
+
+            log.info("会话 {} 的资源清理完毕。", sessionId);
+        } finally {
+            cleaningUpSessions.remove(sessionId);
         }
-
-        // 清理AST客户端
-        XunfeiAstClient astClient = activeAstClients.remove(sessionId);
-        if (astClient != null && astClient.isOpen()) {
-            astClient.close();
-        }
-
-        BlockingQueue<byte[]> queue = audioQueues.remove(sessionId);
-        if (queue != null) {
-            queue.clear();
-        }
-
-        transcriptBuffers.remove(sessionId);
-
-        log.info("会话 {} 的资源清理完毕。", sessionId);
     }
 
     /**
@@ -732,48 +753,58 @@ public class AsrProcessingService {
     private void handleStreamingAiResponse_Reactive(String fullText, String sessionId, Integer userId) {
         log.info("[业务流] 会话: {}, 用户: {}. 完整识别文本: '{}' -> 即将流式请求AI并转为语音", sessionId, userId, fullText);
 
-        interviewService.interviewProcess(fullText, sessionId, userId)
-                // 1. 将AI的流式文本块实时推给前端（用于界面展示）
-                .doOnNext(aiChunk -> {
-                    if (StringUtils.hasText(aiChunk)) {
-                        messagingTemplate.convertAndSendToUser(userId.toString(), DEST_AI_TRANSCRIPT, new ChatMessage("assistant", aiChunk));
-                    }
-                })
-                // 2. 将所有文本块收集成一个完整的字符串
-                .collectList()
-                .map(chunks -> String.join("", chunks).trim())
-                // 3. 使用 flatMap 将一个Mono<String>转换成一个Flux<AudioResponseDto>
-                .flatMapMany(fullAiResponse -> {
-                    if (fullAiResponse.isEmpty()) {
-                        log.warn("AI最终响应为空，不进行TTS合成。SessionID: {}", sessionId);
-                        return Flux.empty(); // 如果AI没回复，返回一个空流
-                    }
+        // 防止并发处理同一个会话
+        if (!processingSessions.add(sessionId)) {
+            log.warn("会话 {} 的处理已在进行中，忽略本次请求。", sessionId);
+            return;
+        }
 
-                    log.info("AI完整回复: '{}', 准备进行分句TTS。", fullAiResponse);
+        try {
+            interviewService.interviewProcess(fullText, sessionId, userId)
+                    // 1. 将AI的流式文本块实时推给前端（用于界面展示）
+                    .doOnNext(aiChunk -> {
+                        if (StringUtils.hasText(aiChunk)) {
+                            messagingTemplate.convertAndSendToUser(userId.toString(), DEST_AI_TRANSCRIPT, new ChatMessage("assistant", aiChunk));
+                        }
+                    })
+                    // 2. 将所有文本块收集成一个完整的字符串
+                    .collectList()
+                    .map(chunks -> String.join("", chunks).trim())
+                    // 3. 使用 flatMap 将一个Mono<String>转换成一个Flux<AudioResponseDto>
+                    .flatMapMany(fullAiResponse -> {
+                        if (fullAiResponse.isEmpty()) {
+                            log.warn("AI最终响应为空，不进行TTS合成。SessionID: {}", sessionId);
+                            return Flux.empty(); // 如果AI没回复，返回一个空流
+                        }
 
-                    // 4. 将完整回复按标点切分成句子
-                    String[] sentences = fullAiResponse.split("(?<=[" + SENTENCE_DELIMITERS + "])");
+                        log.info("AI完整回复: '{}', 准备进行分句TTS。", fullAiResponse);
 
-                    // 5. 使用 Flux.fromArray 和 concatMap 实现TTS的顺序播放
-                    // concatMap会保证前一个句子的TTS音频流完全结束后，才开始下一个句子的TTS，确保语音不会重叠。
-                    return Flux.fromArray(sentences)
-                            .map(String::trim)
-                            .filter(StringUtils::hasText)
-                            .concatMap(this::reactiveSynthesizeSentence); // 将每个句子响应式地合成为音频流
-                })
-                // 6. 在所有音频流结束后，追加一个最终的结束信号
-                .concatWith(Mono.fromCallable(() -> {
-                    log.info("所有TTS任务完成，向用户 {} 发送结束信号。", userId);
-                    return new AudioResponseDto(null, true);
-                }))
-                // 7. 将最终的音频DTO（无论是数据还是结束信号）发送给前端
-                .doOnNext(audioDto -> messagingTemplate.convertAndSendToUser(userId.toString(), "/queue/interview/audio.reply", audioDto))
-                // 8. 错误处理
-                .doOnError(error -> log.error("处理AI->TTS流时发生严重错误。SessionID: {}", sessionId, error))
-                // 9. 资源清理。在整个流（包括所有TTS）成功或失败结束后才执行。
-                .doFinally(signalType -> cleanupSessionResources(sessionId))
-                // 10. 订阅并触发整个流程的执行。
-                .subscribe();
+                        // 4. 将完整回复按标点切分成句子
+                        String[] sentences = fullAiResponse.split("(?<=[" + SENTENCE_DELIMITERS + "])");
+
+                        // 5. 使用 Flux.fromArray 和 concatMap 实现TTS的顺序播放
+                        // concatMap会保证前一个句子的TTS音频流完全结束后，才开始下一个句子的TTS，确保语音不会重叠。
+                        return Flux.fromArray(sentences)
+                                .map(String::trim)
+                                .filter(StringUtils::hasText)
+                                .concatMap(this::reactiveSynthesizeSentence); // 将每个句子响应式地合成为音频流
+                    })
+                    // 6. 在所有音频流结束后，追加一个最终的结束信号
+                    .concatWith(Mono.fromCallable(() -> {
+                        log.info("所有TTS任务完成，向用户 {} 发送结束信号。", userId);
+                        return new AudioResponseDto(null, true);
+                    }))
+                    // 7. 将最终的音频DTO（无论是数据还是结束信号）发送给前端
+                    .doOnNext(audioDto -> messagingTemplate.convertAndSendToUser(userId.toString(), "/queue/interview/audio.reply", audioDto))
+                    // 8. 错误处理
+                    .doOnError(error -> log.error("处理AI->TTS流时发生严重错误。SessionID: {}", sessionId, error))
+                    // 9. 资源清理。在整个流（包括所有TTS）成功或失败结束后才执行。
+                    .doFinally(signalType -> cleanupSessionResources(sessionId))
+                    // 10. 订阅并触发整个流程的执行。
+                    .subscribe();
+        } finally {
+            processingSessions.remove(sessionId);
+        }
     }
 
     /**

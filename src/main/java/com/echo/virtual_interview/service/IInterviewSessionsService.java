@@ -1,5 +1,6 @@
 package com.echo.virtual_interview.service;
 
+import com.echo.virtual_interview.constant.InterviewPhase;
 import com.echo.virtual_interview.model.dto.interview.process.RealtimeFeedbackDto;
 import com.echo.virtual_interview.model.dto.interview.process.VideoAnalysisPayload;
 import com.echo.virtual_interview.model.entity.InterviewSessions;
@@ -16,4 +17,11 @@ import jakarta.validation.constraints.NotBlank;
  */
 public interface IInterviewSessionsService extends IService<InterviewSessions> {
 
+    /**
+     * 更新面试会话阶段
+     * 
+     * @param sessionId 面试会话ID
+     * @param nextPhase 下一阶段
+     */
+    void updatePhase(@NotBlank String sessionId, InterviewPhase nextPhase);
 }
