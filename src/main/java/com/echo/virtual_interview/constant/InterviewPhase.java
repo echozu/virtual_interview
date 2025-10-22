@@ -12,6 +12,8 @@ public enum InterviewPhase {
     CLOSING,             // 5. 总结与结束
     COMPLETED;           // 6. 已完成（最终状态）
 
+
+
     /**
      * 获取序列中的下一个阶段
      * @return 下一个阶段，如果是最后一个则返回 COMPLETED

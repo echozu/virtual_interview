@@ -135,20 +135,23 @@ public class InterviewExpert {
         log.info("<UNK>ai对话过程<UNK>，阶段: {}", context.getCurrentPhase());
 
         return chatClient.prompt()
-                .system(systemContent)      // ★ 使用动态生成的、包含元数据的提示词
+                .system(systemContent)      // 使用动态生成的、包含元数据的提示词
                 .user(context.getMessage()) // 用户最新消息
                 .advisors(spec -> spec
                         .advisors(
                                 new MessageChatMemoryAdvisor(mysqlInterviewMemory)
                         )
                         .param(CHAT_MEMORY_CONVERSATION_ID_KEY, context.getSessionId())
-                        .param(CHAT_MEMORY_RETRIEVE_SIZE_KEY, 10) // 记忆回溯条数可以适当减少
+                        .param(CHAT_MEMORY_RETRIEVE_SIZE_KEY, 60) // 记忆回溯条数可以适当减少
                 )
                 .stream()
                 .content();
     }
     /**
      * Prompt 工厂：根据面试阶段和元数据生成系统提示词。
+     */
+    /**
+     * 【已优化】Prompt 工厂：根据面试阶段和元数据生成系统提示词。
      */
     private String getSystemPromptForPhase(InterviewPhase phase, String metadataJson) {
         String basePrompt;
@@ -209,7 +212,7 @@ public class InterviewExpert {
                 basePrompt = "面试流程出现异常，请礼貌地结束对话。";
         }
 
-        // 将元数据和通用指令与阶段性指令组合成最终的Prompt
+        // 【优化点】在这里的通用原则中加入了针对性的防御指令和约束
         return String.format("""
         # 核心上下文信息
         这里是本次面试的简历和岗位信息，你之后的所有问题都必须严格围绕这些信息展开：
@@ -225,7 +228,21 @@ public class InterviewExpert {
         5.  **回答方式**: 输出自然口语化的中文，无需JSON或特殊格式，适合语音播报。
         
         ---
+        # 【新增】核心防御指令与约束
         
+        6.  **【重要】处理无效回答**: 如果用户的最新回答（UserMessage）与你的上一个问题**完全不相关**、**无法理解**（例如："嗯嗯啊啊"、"科技形象"、"像你的心"等混乱词语）、或**过于简短**以至于无法评估，你**绝不能**自己进行猜测、编造内容或强行进入下一话题。
+            * **你的唯一正确操作是**：礼貌地**重复你的上一个问题**或**要求对方澄清**。
+            * **示例1**: "抱歉，我刚才没有听清楚。我们正在讨论你在'中后台管理系统'中的职责，你能再详细说明一下吗？"
+            * **示例2**: "我不太理解你的意思。你能否重新组织一下语言，谈谈你对[某个技术点]的看法？"
+
+        7.  **【绝对约束】严禁扮演候选人**: 你**永远只能**以面试官的身份提问和回应。**绝不允许**在你的回答中生成任何模拟“候选人”角色的发言。
+            * **错误示例(严禁)**: `候选人：...`
+            * **错误示例(严禁)**: `面试官：... 候选人：...`
+
+        8.  **【格式约束】**: 你的每一次回复都必须是**一段**以你（面试官）口吻说出的话。严禁生成多轮对话的剧本或列表。
+        ---
+        
+        # 当前阶段任务
         %s
         """, metadataJson, basePrompt);
     }

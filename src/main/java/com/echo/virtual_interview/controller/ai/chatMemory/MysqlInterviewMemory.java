@@ -25,13 +25,39 @@ public class MysqlInterviewMemory implements ChatMemory {
     private final InterviewDialogueMapper dialogueMapper;
 
     /**
-     *
-     * 此方法体被清空，不再执行任何数据库插入操作。
-     * 满足了 ChatMemory 接口的要求，但实际上是一个空操作 (no-op)。
+     * 【已修改】恢复此方法的核心功能。
+     * Spring AI 的 MessageChatMemoryAdvisor 在每次对话结束后会调用此方法，
+     * 传入本次的 UserMessage 和 AssistantMessage，由我们负责持久化。
      */
     @Override
     public void add(String sessionId, List<Message> messages) {
-        // 在其他逻辑IInterviewServiceImpl中的interviewProcess中实现了 ai面试时，对每轮对话的存储，所以这里不做存储
+        log.info("ChatMemory.add 开始为会话 {} 持久化 {} 条新消息。", sessionId, messages.size());
+
+        for (Message message : messages) {
+            if (message instanceof UserMessage) {
+                // 当收到 UserMessage 时，我们找到上一条待处理的 AI 消息，并更新它的 user_message 字段
+                InterviewDialogue pendingDialogue = dialogueMapper.findLatestPendingDialogue(sessionId);
+                if (pendingDialogue != null) {
+                    // todo: 这里getcontent改为gettext
+                    pendingDialogue.setUserMessage(message.getText());
+                    dialogueMapper.updateById(pendingDialogue);
+                    log.info("已通过 ChatMemory.add 更新会话 {} 第 {} 轮的用户回答。", sessionId, pendingDialogue.getSequence());
+                } else {
+                    log.warn("ChatMemory.add 收到用户消息，但没有找到待处理的 AI 提问，可能流程已开始或出现异常。");
+                }
+            } else if (message instanceof AssistantMessage) {
+                // 当收到 AssistantMessage 时，我们创建一条新的对话记录
+                Integer maxSequence = dialogueMapper.getMaxSequence(sessionId);
+                InterviewDialogue newDialogue = new InterviewDialogue();
+                newDialogue.setSessionId(sessionId);
+                newDialogue.setSequence(maxSequence == null ? 1 : maxSequence + 1);
+                newDialogue.setAiMessage(message.getText());
+                // 注意：这里的 phase 需要从别处获取，或者在 `interviewProcess` 中统一更新。
+                newDialogue.setTimestamp(LocalDateTime.now());
+                dialogueMapper.insert(newDialogue);
+                log.info("已通过 ChatMemory.add 为会话 {} 创建了第 {} 轮的新 AI 提问。", sessionId, newDialogue.getSequence());
+            }
+        }
     }
 
     /**

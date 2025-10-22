@@ -2,10 +2,7 @@ package com.echo.virtual_interview.mapper;
 
 import com.echo.virtual_interview.model.entity.InterviewDialogue;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
-import org.apache.ibatis.annotations.Delete;
-import org.apache.ibatis.annotations.Insert;
-import org.apache.ibatis.annotations.Param;
-import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.*;
 
 import java.util.List;
 
@@ -47,4 +44,16 @@ public interface InterviewDialogueMapper extends BaseMapper<InterviewDialogue> {
     InterviewDialogue findLatestPendingDialogue(@Param("sessionId") String sessionId);
 
     int countTurnsInPhase(@Param("sessionId") String sessionId, @Param("phase") String phase);
+
+    @Update("""
+        UPDATE interview_dialogue 
+        SET phase = #{name} 
+        WHERE session_id = #{sessionId} 
+        AND sequence = (
+            SELECT MAX(sequence) 
+            FROM interview_dialogue 
+            WHERE session_id = #{sessionId}
+        )
+    """)
+    void updateLatestDialoguePhase(@Param("sessionId") String sessionId, @Param("name") String name);
 }

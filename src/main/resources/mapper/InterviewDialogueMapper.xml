@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.echo.virtual_interview.mapper.InterviewDialogueMapper">
+    <update id="updateLatestDialoguePhase">
+        UPDATE interview_dialogue 
+        SET phase = #{name} 
+        WHERE session_id = #{sessionId} 
+        AND sequence = (
+            SELECT MAX(sequence) 
+            FROM interview_dialogue 
+            WHERE session_id = #{sessionId}
+        )
+    </update>
 
     <select id="countTurnsInPhase" resultType="java.lang.Integer">
         SELECT COUNT(*) 

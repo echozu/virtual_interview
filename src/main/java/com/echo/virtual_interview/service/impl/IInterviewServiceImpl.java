@@ -39,6 +39,7 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
+import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -111,67 +112,54 @@ public class IInterviewServiceImpl implements IInterviewService {
      * @param userId    用户ID。
      * @return 一个包含AI流式回复的Flux<String>。
      */
+    /**
+     * 【已修改】面试核心业务流程。
+     * 现在完全依赖 ChatMemoryAdvisor 来处理对话的存储。
+     * 此方法的核心职责简化为：1. 准备上下文；2. 控制面试阶段流转。
+     */
     @Override
     public Flux<String> interviewProcess(String message, String sessionId, Integer userId) {
-        // 【步骤A - 承上 & 状态准备】
+        // 【步骤A - 准备上下文】
         Mono<InterviewContext> contextMono = Mono.fromCallable(() -> {
-            // 1. 获取当前会话的状态
+            // 1. 获取当前会话状态
             InterviewSessions session = sessionsMapper.selectById(sessionId);
             if (session == null) {
-                log.error("严重错误：会话 {} 不存在！", sessionId);
-                throw new IllegalStateException("对话状态异常，无法处理您的消息。");
+                throw new IllegalStateException("会话不存在");
             }
+            String phaseStr = session.getPhase() == null ? InterviewPhase.PROJECT_DEEP_DIVE.name() : session.getPhase();
+            InterviewPhase currentPhase = InterviewPhase.valueOf(phaseStr);
 
-            // 2. 处理 phase 可能为 null 的情况
-            String phase = session.getPhase();
-            if (phase == null || phase.isEmpty()) {
-                phase = InterviewPhase.PROJECT_DEEP_DIVE.name();
-                session.setPhase(phase);
-                sessionsMapper.updateById(session);
-            }
-            InterviewPhase currentPhase = InterviewPhase.valueOf(phase);
-
-            // 3. 从 Redis 获取简历元数据
+            // 2. 获取元数据
             String metadataJson = redisTemplate.opsForValue().get("interview:metadata:" + sessionId);
-            if (metadataJson == null || metadataJson.isEmpty()) {
-                log.error("严重错误：无法从 Redis 获取会话 {} 的元数据！", sessionId);
-                throw new IllegalStateException("面试上下文丢失，无法继续。");
+            if (!StringUtils.hasText(metadataJson)) {
+                throw new IllegalStateException("面试上下文丢失");
             }
 
-            // 4. 获取当前阶段的对话轮数
+            // 3. 获取轮数（用于兜底）
             int turnsInCurrentPhase = dialogueMapper.countTurnsInPhase(sessionId, currentPhase.name());
 
-            // 5. 检查是否有待处理的 AI 提问
-            InterviewDialogue pendingDialogue = dialogueMapper.findLatestPendingDialogue(sessionId);
-            if (pendingDialogue == null) {
-                log.warn("会话 {} 收到用户消息，但无待回答的 AI 提问（可能为重复消息），已忽略。内容: {}", sessionId, message);
-                throw new DuplicateUserMessageException("重复或无效用户消息");
-            }
-
-            // 6. 更新用户回答
-            pendingDialogue.setUserMessage(message);
-            dialogueMapper.updateById(pendingDialogue);
-            log.info("已更新会话 {} 第 {} 轮的用户回答。", sessionId, pendingDialogue.getSequence());
-
-            // 7. 启动异步分析任务（注意：此方法应是非阻塞的）
-            performTurnAnalysisAsync(pendingDialogue);
+            // 不再需要在这里更新上一轮的用户回答，ChatMemory.add 会处理
 
             return new InterviewContext(message, sessionId, userId, currentPhase, metadataJson, turnsInCurrentPhase);
         }).subscribeOn(Schedulers.boundedElastic());
 
-        // 【步骤B + C - 请求AI并处理响应】
+        // 【步骤B + C - 请求AI并处理阶段转换】
         return contextMono
                 .flatMapMany(context -> {
                     // 请求 AI 流式响应
                     Flux<String> aiStream = interviewExpert.aiInterviewByStreamWithProcess(context);
 
-                    // 收集完整响应用于后续处理
-                    AtomicReference<StringBuilder> responseRef = new AtomicReference<>(new StringBuilder());
+                    // 使用 AtomicReference 在响应式链中传递收集到的完整回复
+                    AtomicReference<String> fullResponseRef = new AtomicReference<>("");
 
                     return aiStream
-                            .doOnNext(chunk -> responseRef.get().append(chunk))
+                            .collectList()
+                            .map(chunks -> String.join("", chunks).trim())
+                            .doOnNext(fullResponseRef::set) // 存下完整回复
+                            .flatMapMany(response -> Flux.fromStream(response.chars().mapToObj(c -> String.valueOf((char) c))))
                             .doOnComplete(() -> {
-                                String fullAiResponse = responseRef.get().toString().trim();
+                                // 【职责简化】doOnComplete 现在只负责阶段转换
+                                String fullAiResponse = fullResponseRef.get();
                                 if (fullAiResponse.isEmpty()) {
                                     log.warn("AI为会话 {} 生成的响应为空。", sessionId);
                                     return;
@@ -179,38 +167,17 @@ public class IInterviewServiceImpl implements IInterviewService {
 
                                 // 解析下一阶段
                                 InterviewPhase nextPhase = parseNextPhaseFromResponse(fullAiResponse, context);
-                                String cleanAiResponse = stripSignalFromResponse(fullAiResponse);
 
-                                // 存储新的 AI 提问
-                                Integer maxSequence = dialogueMapper.getMaxSequence(sessionId);
-                                InterviewDialogue newDialogue = new InterviewDialogue();
-                                newDialogue.setSessionId(sessionId);
-                                newDialogue.setSequence(maxSequence == null ? 1 : maxSequence + 1);
-                                newDialogue.setAiMessage(cleanAiResponse);
-                                newDialogue.setPhase(nextPhase.name());
-                                newDialogue.setTimestamp(LocalDateTime.now());
-                                dialogueMapper.insert(newDialogue);
-                                log.info("成功为会话 {} 创建了第 {} 轮新对话，阶段为: {}", sessionId, newDialogue.getSequence(), nextPhase);
-
-                                // 阶段变更？更新主会话
+                                // 如果阶段发生变更，则更新主会话表
                                 if (nextPhase != context.getCurrentPhase()) {
                                     sessionsService.updatePhase(sessionId, nextPhase);
                                     log.info("会话 {} 状态已从 {} 更新为 {}", sessionId, context.getCurrentPhase(), nextPhase);
+                                    // 也可以在这里更新最新一条 dialogue 的 phase 字段
+                                    dialogueMapper.updateLatestDialoguePhase(sessionId, nextPhase.name());
                                 }
-                            })
-                            .onErrorStop(); // 确保 doOnComplete 在错误时不执行
+                            });
                 })
-                .onErrorResume(DuplicateUserMessageException.class, e -> {
-                    // 重复消息：返回空流，不触发 AI，不说话
-                    log.debug("忽略重复消息，返回空响应流");
-                    return Flux.empty();
-                })
-                .onErrorMap(throwable -> {
-                    // 其他异常包装为运行时异常，避免静默失败
-                    log.error("面试流程执行异常，sessionId: {}", sessionId, throwable);
-                    return new IllegalStateException("面试处理失败，请稍后重试。", throwable);
-                })
-                .subscribeOn(Schedulers.boundedElastic()); // 确保整个链在工作线程执行
+                .subscribeOn(Schedulers.boundedElastic());
     }
 
     /**
