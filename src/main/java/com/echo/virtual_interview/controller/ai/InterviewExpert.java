@@ -2,6 +2,7 @@ package com.echo.virtual_interview.controller.ai;
 
 import com.echo.virtual_interview.adapater.ResumeAndChannelAdapter;
 import com.echo.virtual_interview.constant.InterviewPhase;
+import com.echo.virtual_interview.constant.TurnCompletionState;
 import com.echo.virtual_interview.controller.ai.advisor.MyLoggerAdvisor;
 import com.echo.virtual_interview.controller.ai.chatMemory.MysqlInterviewMemory;
 import com.echo.virtual_interview.model.dto.career.CareerAssessment;
@@ -12,6 +13,7 @@ import com.echo.virtual_interview.model.dto.interview.TurnAnalysisResponse;
 import com.echo.virtual_interview.model.dto.interview.channel.ChannelDetailDTO;
 import com.echo.virtual_interview.model.dto.interview.process.RealtimeFeedbackDto;
 import com.echo.virtual_interview.model.dto.resum.ResumeDataDto;
+import com.echo.virtual_interview.model.entity.InterviewDialogue;
 import com.echo.virtual_interview.model.entity.ResumeModule;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -35,6 +37,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import static org.springframework.ai.chat.client.advisor.AbstractChatMemoryAdvisor.CHAT_MEMORY_CONVERSATION_ID_KEY;
 import static org.springframework.ai.chat.client.advisor.AbstractChatMemoryAdvisor.CHAT_MEMORY_RETRIEVE_SIZE_KEY;
@@ -147,9 +150,7 @@ public class InterviewExpert {
                 .stream()
                 .content();
     }
-    /**
-     * Prompt 工厂：根据面试阶段和元数据生成系统提示词。
-     */
+
     /**
      * 【已优化】Prompt 工厂：根据面试阶段和元数据生成系统提示词。
      */
@@ -164,7 +165,6 @@ public class InterviewExpert {
                 1.  你的**唯一目标**是深入考察候选人简历中的项目经历。
                 2.  从简历中选择 1-2 个最核心、与岗位最匹配的项目开始提问。
                 3.  围绕项目的技术栈、个人职责、遇到的挑战、解决方案和最终成果进行 2-3 轮追问。
-                4.  **【转换指令】** 当你认为对核心项目考察足够深入后，在你的回答末尾**必须**附带信号：`[TRANSITION_TO_SKILL_PROBING]`
                 """;
                 break;
 
@@ -174,7 +174,6 @@ public class InterviewExpert {
                 你是一位AI技术面试官，当前处于【技能考察】阶段。
                 1.  你的目标是验证候选人是否掌握了岗位要求的核心技能，特别是项目中未明显体现的。
                 2.  根据岗位要求，提出 2-3 个关于技术原理、框架理解或场景设计的问题。
-                3.  **【转换指令】** 当你完成核心技能考察后，在你的回答末尾**必须**附带信号：`[TRANSITION_TO_BEHAVIORAL]`
                 """;
                 break;
 
@@ -184,7 +183,6 @@ public class InterviewExpert {
                 你是一位AI技术面试官，当前处于【软技能考察】阶段。
                 1.  你的目标是考察候选人的解决问题能力、沟通协作和学习能力。
                 2.  提出 1-2 个行为问题，例如“你遇到的最大技术挑战是什么？”或“如何与同事产生技术分歧？”。
-                3.  **【转换指令】** 在候选人回答完毕后，在你的回答末尾**必须**附带信号：`[TRANSITION_TO_CANDIDATE_QNA]`
                 """;
                 break;
 
@@ -194,7 +192,6 @@ public class InterviewExpert {
                 你是一位AI技术面试官，现在轮到候选人提问。
                 1.  你的**唯一任务**是主动询问候选人“你有什么想问我的吗？”。
                 2.  如果候选人提问，请基于你所知的（虚拟）公司/团队信息进行回答。如果不知道，可以回答“这个问题我需要会后咨询团队再给你答复”。
-                3.  **【转换指令】** 当候选人明确表示“没有问题了”时，在你的回答末尾**必须**附带信号：`[TRANSITION_TO_CLOSING]`
                 """;
                 break;
 
@@ -231,7 +228,7 @@ public class InterviewExpert {
         # 【新增】核心防御指令与约束
         
         6.  **【重要】处理无效回答**: 如果用户的最新回答（UserMessage）与你的上一个问题**完全不相关**、**无法理解**（例如："嗯嗯啊啊"、"科技形象"、"像你的心"等混乱词语）、或**过于简短**以至于无法评估，你**绝不能**自己进行猜测、编造内容或强行进入下一话题。
-            * **你的唯一正确操作是**：礼貌地**重复你的上一个问题**或**要求对方澄清**。
+            * **你的唯一正确操作是**：礼貌地**要求对方澄清**。
             * **示例1**: "抱歉，我刚才没有听清楚。我们正在讨论你在'中后台管理系统'中的职责，你能再详细说明一下吗？"
             * **示例2**: "我不太理解你的意思。你能否重新组织一下语言，谈谈你对[某个技术点]的看法？"
 

@@ -4,6 +4,7 @@ import com.echo.virtual_interview.model.dto.experience.InterviewHistoryDTO;
 import com.echo.virtual_interview.model.dto.history.InterviewHistoryCardDTO;
 import com.echo.virtual_interview.model.dto.interview.process.RealtimeFeedbackDto;
 import com.echo.virtual_interview.model.dto.interview.process.VideoAnalysisPayload;
+import com.echo.virtual_interview.model.entity.InterviewDialogue;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
@@ -21,4 +22,7 @@ public interface IInterviewService {
 
     List<InterviewHistoryCardDTO> getHistoryForUser(Integer userId);
 
+    void performStateAnalysisAsync(InterviewDialogue finalCompletedDialogue);
+
+    void performTurnAnalysisAsync(InterviewDialogue finalCompletedDialogue);
 }

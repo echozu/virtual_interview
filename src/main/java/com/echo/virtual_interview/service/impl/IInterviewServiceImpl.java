@@ -6,7 +6,10 @@ import com.echo.virtual_interview.adapater.ResumeAndChannelAdapter;
 import com.echo.virtual_interview.common.ErrorCode;
 import com.echo.virtual_interview.constant.DuplicateUserMessageException;
 import com.echo.virtual_interview.constant.InterviewPhase;
+import com.echo.virtual_interview.constant.NoPendingDialogueException;
+import com.echo.virtual_interview.constant.TurnCompletionState;
 import com.echo.virtual_interview.context.UserIdContext;
+import com.echo.virtual_interview.controller.ai.InterviewAnalysisExpert;
 import com.echo.virtual_interview.controller.ai.InterviewExpert;
 import com.echo.virtual_interview.exception.BusinessException;
 import com.echo.virtual_interview.mapper.*;
@@ -97,203 +100,201 @@ public class IInterviewServiceImpl implements IInterviewService {
     private SimpMessagingTemplate messagingTemplate; // 2. 注入 SimpMessagingTemplate
     private final RedisTemplate<String, String> redisTemplate; // 注入RedisTemplate
 
+    @Resource
+    private InterviewAnalysisExpert interviewAnalysisExpert;
+
     public IInterviewServiceImpl(RedisTemplate<String, String> redisTemplate) {
         this.redisTemplate = redisTemplate;
     }
     private static final int MAX_TURNS_PER_PHASE = 6; // 每个阶段最多进行6轮对话的兜底策略
 
+
     /**
-     * 面试核心业务流程。
-     * 此方法现在只负责定义一个完整的、从"接收用户消息"到"返回AI回复流"的响应式工作流。
-     * 它不再直接执行任何操作，而是返回一个包含所有业务逻辑的 Flux，由调用者（AsrProcessingService）来订阅并触发执行。
-     *
-     * @param message   用户的完整回答文本。
-     * @param sessionId 当前会话ID。
-     * @param userId    用户ID。
-     * @return 一个包含AI流式回复的Flux<String>。
-     */
-    /**
-     * 【已修改】面试核心业务流程。
-     * 现在完全依赖 ChatMemoryAdvisor 来处理对话的存储。
-     * 此方法的核心职责简化为：1. 准备上下文；2. 控制面试阶段流转。
+     * 【最终优化版】面试核心业务流程 - 职责单一，只为提供实时、干净的AI回复流。
+     * 所有的持久化、分析和状态决策逻辑，都由 MessageChatMemoryAdvisor 触发，在 MysqlInterviewMemory 中统一异步处理。
      */
     @Override
     public Flux<String> interviewProcess(String message, String sessionId, Integer userId) {
         // 【步骤A - 准备上下文】
         Mono<InterviewContext> contextMono = Mono.fromCallable(() -> {
-            // 1. 获取当前会话状态
+            // 准备本轮AI调用所需的上下文
             InterviewSessions session = sessionsMapper.selectById(sessionId);
             if (session == null) {
-                throw new IllegalStateException("会话不存在");
+                throw new NoPendingDialogueException("会话不存在");
             }
             String phaseStr = session.getPhase() == null ? InterviewPhase.PROJECT_DEEP_DIVE.name() : session.getPhase();
             InterviewPhase currentPhase = InterviewPhase.valueOf(phaseStr);
-
-            // 2. 获取元数据
             String metadataJson = redisTemplate.opsForValue().get("interview:metadata:" + sessionId);
-            if (!StringUtils.hasText(metadataJson)) {
-                throw new IllegalStateException("面试上下文丢失");
-            }
-
-            // 3. 获取轮数（用于兜底）
             int turnsInCurrentPhase = dialogueMapper.countTurnsInPhase(sessionId, currentPhase.name());
-
-            // 不再需要在这里更新上一轮的用户回答，ChatMemory.add 会处理
 
             return new InterviewContext(message, sessionId, userId, currentPhase, metadataJson, turnsInCurrentPhase);
         }).subscribeOn(Schedulers.boundedElastic());
 
-        // 【步骤B + C - 请求AI并处理阶段转换】
+        // 【步骤B - 请求AI并返回实时、干净的流】
         return contextMono
                 .flatMapMany(context -> {
-                    // 请求 AI 流式响应
-                    Flux<String> aiStream = interviewExpert.aiInterviewByStreamWithProcess(context);
-
-                    // 使用 AtomicReference 在响应式链中传递收集到的完整回复
-                    AtomicReference<String> fullResponseRef = new AtomicReference<>("");
-
-                    return aiStream
-                            .collectList()
-                            .map(chunks -> String.join("", chunks).trim())
-                            .doOnNext(fullResponseRef::set) // 存下完整回复
-                            .flatMapMany(response -> Flux.fromStream(response.chars().mapToObj(c -> String.valueOf((char) c))))
-                            .doOnComplete(() -> {
-                                // 【职责简化】doOnComplete 现在只负责阶段转换
-                                String fullAiResponse = fullResponseRef.get();
-                                if (fullAiResponse.isEmpty()) {
-                                    log.warn("AI为会话 {} 生成的响应为空。", sessionId);
-                                    return;
-                                }
-
-                                // 解析下一阶段
-                                InterviewPhase nextPhase = parseNextPhaseFromResponse(fullAiResponse, context);
-
-                                // 如果阶段发生变更，则更新主会话表
-                                if (nextPhase != context.getCurrentPhase()) {
-                                    sessionsService.updatePhase(sessionId, nextPhase);
-                                    log.info("会话 {} 状态已从 {} 更新为 {}", sessionId, context.getCurrentPhase(), nextPhase);
-                                    // 也可以在这里更新最新一条 dialogue 的 phase 字段
-                                    dialogueMapper.updateLatestDialoguePhase(sessionId, nextPhase.name());
-                                }
-                            });
+                    // 请求 AI 原始流式响应（在新Prompt下，它本身就是干净的）
+                    return interviewExpert.aiInterviewByStreamWithProcess(context);
                 })
-                .subscribeOn(Schedulers.boundedElastic());
-    }
-
-    /**
-     * 解析AI的回复以决定下一个面试阶段。
-     */
-    private InterviewPhase parseNextPhaseFromResponse(String fullResponse, InterviewContext context) {
-        if (fullResponse.contains("[TRANSITION_TO_SKILL_PROBING]")) {
-            return InterviewPhase.SKILL_PROBING;
-        }
-        if (fullResponse.contains("[TRANSITION_TO_BEHAVIORAL]")) {
-            return InterviewPhase.BEHAVIORAL_QUESTION;
-        }
-        if (fullResponse.contains("[TRANSITION_TO_CANDIDATE_QNA]")) {
-            return InterviewPhase.CANDIDATE_QNA;
-        }
-        if (fullResponse.contains("[TRANSITION_TO_CLOSING]")) {
-            return InterviewPhase.CLOSING;
-        }
-        if (context.getCurrentPhase() == InterviewPhase.CLOSING) {
-            return InterviewPhase.COMPLETED;
-        }
-
-        // 兜底策略：如果在一个阶段停留太久，强制进入下一阶段
-        if (context.getTurnsInCurrentPhase() + 1 >= MAX_TURNS_PER_PHASE) {
-            log.warn("会话 {} 在阶段 {} 已达 {} 轮，触发兜底策略，强制进入下一阶段。",
-                    context.getSessionId(), context.getCurrentPhase(), MAX_TURNS_PER_PHASE);
-            return context.getCurrentPhase().next();
-        }
-
-        // 默认保持当前阶段
-        return context.getCurrentPhase();
-    }
-
-    /**
-     * 从AI回复中移除所有 [TRANSITION_TO_...] 信号。
-     */
-    private String stripSignalFromResponse(String fullResponse) {
-        return fullResponse.replaceAll("\\[TRANSITION_TO_.*?\\]", "").trim();
+                .onErrorResume(NoPendingDialogueException.class, e -> {
+                    log.debug("已捕获并处理重复的用户消息请求: {}", e.getMessage());
+                    return Flux.empty(); // 优雅地处理重复请求
+                });
     }
     /**
-     * 异步执行对单轮对话的AI分析，并将结果更新回数据库。
-     * 使用 CompletableFuture.runAsync() 确保此操作在后台线程池中运行，不会阻塞主流程。
-     *
-     * @param completedDialogue 已经包含AI提问和用户回答的完整对话实体
+     * 【异步任务】执行对单轮对话的【内容分析】，并将结果更新回数据库。
      */
-    /**
-     * 异步执行对单轮对话的AI分析，并将结构化的结果（分数、建议、分析）更新回数据库。
-     * 使用 CompletableFuture.runAsync() 确保此操作在后台线程池中运行，不会阻塞主流程。
-     *
-     * @param completedDialogue 已经包含AI提问和用户回答的完整对话实体
-     */
-    private void performTurnAnalysisAsync(final InterviewDialogue completedDialogue) {
+    public void performTurnAnalysisAsync(final InterviewDialogue completedDialogue) {
         CompletableFuture.runAsync(() -> {
             try {
-                log.info("启动对会话 {} 第 {} 轮的异步分析...", completedDialogue.getSessionId(), completedDialogue.getSequence());
-
-                // 1. 构建分析专用的提示词
-                String analysisPrompt = buildTurnAnalysisPrompt(
-                        completedDialogue.getAiMessage(),
-                        completedDialogue.getUserMessage()
-                );
-
-                // 2. 调用AI获取结构化的分析结果
-                // 使用 .entity() 方法让 Spring AI 自动将返回的 JSON 转换为 TurnAnalysisResponse 对象
-                TurnAnalysisResponse analysisResponse = interviewExpert.aiInterviewWithDialogue(analysisPrompt);
-
-                // 3. 将分析结果的各个部分更新到数据库实体
-                completedDialogue.setTurnScore(analysisResponse.turnScore());
-                completedDialogue.setTurnSuggestion(analysisResponse.turnSuggestion());
-                completedDialogue.setTurnAnalysis(analysisResponse.turnAnalysis());
-
-                int updatedRows = dialogueMapper.updateById(completedDialogue);
-
-                if (updatedRows > 0) {
-                    log.info("成功完成并保存了会话 {} 第 {} 轮的结构化分析。", completedDialogue.getSessionId(), completedDialogue.getSequence());
-                } else {
-                    log.warn("更新会话 {} 第 {} 轮的分析结果失败，可能记录已被删除。", completedDialogue.getSessionId(), completedDialogue.getSequence());
-                }
-
+                log.info("启动对会话 {} 第 {} 轮的【内容分析】...", completedDialogue.getSessionId(), completedDialogue.getSequence());
+                interviewAnalysisExpert.performTurnAnalysisAsync(completedDialogue);
             } catch (Exception e) {
-                // 异常可能包括AI调用失败、JSON解析失败等
-                log.error("在对会话 {} 第 {} 轮进行异步分析时发生错误: {}", completedDialogue.getSessionId(), completedDialogue.getSequence(), e.getMessage(), e);
+                log.error("在对会话 {} 第 {} 轮进行异步内容分析时发生错误", completedDialogue.getSessionId(), completedDialogue.getSequence(), e);
             }
         });
     }
 
+    /**
+     * 【异步任务】执行对单轮对话的【状态决策分析】，获取当前对话的所有对话，以便更新状态，并更新会话的阶段。
+     */
+    public void performStateAnalysisAsync(final InterviewDialogue completedDialogue) {
+        CompletableFuture.runAsync(() -> {
+            try {
+                log.info("启动对会话 {} 的异步【状态决策分析】...", completedDialogue.getSessionId());
+
+                InterviewSessions session = sessionsMapper.selectById(completedDialogue.getSessionId());
+                InterviewPhase currentPhase = InterviewPhase.valueOf(session.getPhase());
+                int turnsInCurrentPhase = dialogueMapper.countTurnsInPhase(completedDialogue.getSessionId(), currentPhase.name());
+
+                // 构建一个临时的Context用于决策
+                InterviewContext context = new InterviewContext(
+                        completedDialogue.getUserMessage(),
+                        completedDialogue.getSessionId(),
+                        Math.toIntExact(session.getUserId()), // 从session获取
+                        currentPhase,
+                        "", // metadata不需要，因为分析的是对话本身
+                        turnsInCurrentPhase
+                );
+
+                // 从数据库获取当前阶段的所有对话记录
+                List<InterviewDialogue> dialoguesInPhase = dialogueMapper.selectDialoguesByPhase(
+                        context.getSessionId(),
+                        context.getCurrentPhase().name()
+                );
+
+                // 调用意图分析助手
+                TurnCompletionState decision = interviewAnalysisExpert.analyzeTurnCompletionState(
+                        context.getCurrentPhase(),
+                        dialoguesInPhase
+                );
+                log.info("状态分析AI决策结果: {}", decision);
+
+                // 结合AI决策和固定规则进行最终判断
+                if (shouldTransition(decision, context)) {
+                    InterviewPhase nextPhase = context.getCurrentPhase().next();
+                    sessionsService.updatePhase(context.getSessionId(), nextPhase);
+                    log.info("【状态转换】会话 {} 状态已从 {} 更新为 {}", context.getSessionId(), context.getCurrentPhase(), nextPhase);
+                }
+
+            } catch (Exception e) {
+                log.error("在对会话 {} 进行异步状态分析时发生错误，将退回到轮次计数兜底策略: {}", completedDialogue.getSessionId(), e.getMessage());
+                // 【兜底策略】如果AI分析失败，则使用轮次计数法
+                InterviewContext context = buildContextForFallback(completedDialogue.getSessionId()); // 需要一个构建上下文的辅助方法
+                if (isTransitionRequiredByTurnCount(context)) {
+                    InterviewPhase nextPhase = context.getCurrentPhase().next();
+                    sessionsService.updatePhase(context.getSessionId(), nextPhase);
+                    log.info("【兜底转换】会话 {} 状态已从 {} 更新为 {}", context.getSessionId(), context.getCurrentPhase(), nextPhase);
+                }
+            }
+        });
+    }
 
     /**
-     * 构建用于单轮对话分析的AI提示词，要求AI以结构化的JSON格式返回结果。
+     * 为兜底策略（Fallback）构建一个最小化的上下文环境。
+     * 当主决策AI（意-图分析）失败时，此方法被调用，
+     * 以便备用的轮次计数法能够获取必要的信息来决定是否转换阶段。
      *
-     * @param question 面试官提出的问题
-     * @param answer   候选人的回答
-     * @return 构造好的完整提示词
+     * @param sessionId 当前会话ID
+     * @return 一个包含执行兜底决策所需信息的 InterviewContext 对象
      */
-    private String buildTurnAnalysisPrompt(String question, String answer) {
-        return String.format("""
-            # 角色
-            你是一位专业的面试分析AI助手。
+    private InterviewContext buildContextForFallback(String sessionId) {
+        try {
+            // 1. 获取当前会话状态，这是决策的核心
+            InterviewSessions session = sessionsMapper.selectById(sessionId);
+            if (session == null) {
+                log.error("兜底策略失败：无法为会话 {} 找到会话实体。", sessionId);
+                return null; // 无法继续
+            }
 
-            # 核心任务
-            根据面试官的问题和候选人的回答，进行客观、简洁、深入的分析。你的分析需要基于以下维度：
-            - **回答相关性**: 回答是否直接命中了问题的核心？
-            - **技术深度/逻辑性**: 回答是否展现了足够的技术深度（技术问题）或清晰的逻辑思维（行为问题）？
-            - **结构与清晰度**: 回答的组织结构是否清晰，语言表达是否流畅？
-            - **亮点与不足**: 回答中有哪些突出的亮点或明显的不足？
+            // 2. 确定当前阶段
+            String phaseStr = session.getPhase() == null ? InterviewPhase.PROJECT_DEEP_DIVE.name() : session.getPhase();
+            InterviewPhase currentPhase = InterviewPhase.valueOf(phaseStr);
 
-            # 分析对象
-            - **面试官提问**: "%s"
-            - **候选人回答**: "%s"
+            // 3. 获取当前阶段的对话轮数，这是轮次计数法唯一需要的数据
+            int turnsInCurrentPhase = dialogueMapper.countTurnsInPhase(sessionId, currentPhase.name());
 
-            # 在输出中，各名称代表的含义是：
-              - **turnScore**：(int)范围1-100，综合评估候选人本轮表现的分数,
-              - **turnSuggestion**: （String）针对候选人的回答，提出1-2点具体、可执行的改进建议。语言要精炼、有建设性。,
-              - **turnAnalysis**: （String）一段综合分析文本，融合'核心任务'中提到的四个分析维度。先总结亮点，再指出不足。例如：候选人的回答展现了...，但在...方面稍有欠缺。
-            """, question, answer);
+            // 4. 构建上下文对象。其他字段（如message, metadataJson）对于轮次计数法不是必需的，
+            //    因此可以传入空值或默认值，保证对象能被创建即可。
+            return new InterviewContext(
+                    "", // message 在此场景下不需要
+                    sessionId,
+                    Math.toIntExact(session.getUserId()), // 从session对象中获取
+                    currentPhase,
+                    "", // metadataJson 在此场景下不需要
+                    turnsInCurrentPhase
+            );
+        } catch (Exception e) {
+            log.error("构建兜底上下文时发生异常，会话 {}", sessionId, e);
+            return null; // 发生任何异常都应安全退出
+        }
     }
+
+    /**
+     * 最终决策逻辑：结合AI建议和固定规则
+     */
+    private boolean shouldTransition(TurnCompletionState decision, InterviewContext context) {
+        if (decision == TurnCompletionState.COMPLETED_MOVE_ON) {
+            return true;
+        }
+        // 轮次上限作为强制转换规则
+        if (context.getTurnsInCurrentPhase() + 1 >= 5) { // 比如最多5轮
+            log.warn("会话 {} 在阶段 {} 已达5轮，触发强制转换。", context.getSessionId(), context.getCurrentPhase());
+            return true;
+        }
+        return false;
+    }
+    /**
+     * 后端的状态转换决策逻辑
+     * @param context 当前对话的上下文
+     * @return 是否需要转换到下一阶段
+     */
+    private boolean isTransitionRequiredByTurnCount(InterviewContext context) {
+        InterviewPhase currentPhase = context.getCurrentPhase();
+        int turnsInPhase = context.getTurnsInCurrentPhase() + 1; // +1 包括当前刚完成的这一轮
+
+        switch (currentPhase) {
+            case PROJECT_DEEP_DIVE:
+                // 在项目深挖阶段，提问满3轮后进入下一阶段
+                return turnsInPhase >= 3;
+            case SKILL_PROBING:
+                // 在技能考察阶段，提问满3轮后进入下一阶段
+                return turnsInPhase >= 3;
+            case BEHAVIORAL_QUESTION:
+                // 在行为问题阶段，提问满2轮后进入下一阶段
+                return turnsInPhase >= 2;
+            case CANDIDATE_QNA:
+                // 候选人提问阶段，1轮后就进入总结
+                return turnsInPhase >= 1;
+            case CLOSING:
+                // 总结陈词后，流程结束
+                return true;
+            default:
+                return false;
+        }
+    }
+
+
 
     // 开启面试
     @Override
@@ -584,7 +585,7 @@ public class IInterviewServiceImpl implements IInterviewService {
     }
 
     private static final String FIRST_GREETING_TEXT = "您好！我是本次【%s】公司【%s】岗位面试的AI面试官，" +
-            "接下来将由我主持本次技术面试。~";
+            "接下来将由我主持本次技术面试，请先做一个自我介绍吧，可以说说你的专业、项目经历、优势等等。";
     /**
      * 为了更全面地了解你的背景与岗位的匹配度，麻烦先做个1-2分钟的自我介绍吧——可以重点说说你的专业方向、相关项目经历，或者你认为和这个岗位最相关的技能优势
      * 为指定的面试会话生成开场白，并通过WebSocket将语音推送给用户。

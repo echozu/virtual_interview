@@ -56,4 +56,12 @@ public interface InterviewDialogueMapper extends BaseMapper<InterviewDialogue> {
         )
     """)
     void updateLatestDialoguePhase(@Param("sessionId") String sessionId, @Param("name") String name);
+
+    @Select("""
+        SELECT * FROM interview_dialogue 
+        WHERE session_id = #{sessionId} 
+        AND phase = #{name} 
+        ORDER BY sequence ASC
+    """)
+    List<InterviewDialogue> selectDialoguesByPhase(@Param("sessionId") String sessionId, @Param("name") String name);
 }

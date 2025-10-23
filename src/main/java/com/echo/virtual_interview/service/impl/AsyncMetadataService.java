@@ -83,6 +83,10 @@ public class AsyncMetadataService {
             }
 
             // 步骤2: [核心优化] 后端直接构建结构化、干净的元数据，不再调用AI提纯
+
+            // 判断元数据是否已存在，不用每次都得提纯的，只需判断更新时间与现在的时间是否超过了24h
+            //  -1.如果超过24h，则
+
             String metadataJson = buildCleanMetadata(resume, resumeModules, channel);
 
             // 步骤3: 存储到Redis (逻辑不变)
@@ -90,11 +94,33 @@ public class AsyncMetadataService {
 
             // 设置session新状态
             sessionsService.updatePhase(sessionId, InterviewPhase.PROJECT_DEEP_DIVE);
+            // 步骤4: 存储到数据库（主存储，确保数据持久化）
+            InterviewDialogue metadataDialogue = new InterviewDialogue()
+                    .setSessionId(sessionId)
+                    .setSequence(0) // 0表示元数据轮次
+                    .setAiMessage("SYSTEM_METADATA") // 系统元数据标识
+                    .setUserMessage(metadataJson) // 存储JSON数据
+                    .setTurnAnalysis(null)
+                    .setTimestamp(LocalDateTime.now());
 
+            int insertCount = dialogueMapper.insert(metadataDialogue);
+            if (insertCount > 0) {
+                log.info("异步任务成功 - 数据库元数据存储完成, sessionId: {}, Redis存储状态: {}",
+                        sessionId, redisStoreSuccess ? "成功" : "失败");
+            } else {
+                log.error("异步任务失败 - 数据库元数据插入失败, sessionId: {}", sessionId);
+                // 数据库失败时，删除Redis数据（避免数据不一致）
+                if (redisStoreSuccess) {
+                    deleteMetadataFromRedis(String.valueOf(channelId));
+                    log.info("异步任务补偿 - 数据库失败，已删除Redis元数据, sessionId: {}", sessionId);
+                }
+            }
 
         } catch (Exception e) {
+            // 捕获所有异常，确保线程池不崩溃
             log.error("异步任务异常终止 - sessionId: {}", sessionId, e);
-            deleteMetadataFromRedis(sessionId); // 保持补偿逻辑
+            // 异常补偿：删除已存储的Redis数据（避免脏数据）
+            deleteMetadataFromRedis(sessionId);
         }
     }
 
