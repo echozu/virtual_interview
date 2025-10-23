@@ -3,7 +3,6 @@ package com.echo.virtual_interview.controller.ai;
 import com.echo.virtual_interview.constant.InterviewPhase;
 import com.echo.virtual_interview.constant.TurnCompletionState;
 import com.echo.virtual_interview.controller.ai.advisor.MyLoggerAdvisor;
-import com.echo.virtual_interview.controller.ai.chatMemory.MysqlInterviewMemory;
 import com.echo.virtual_interview.mapper.InterviewDialogueMapper;
 import com.echo.virtual_interview.model.dto.interview.TurnAnalysisResponse;
 import com.echo.virtual_interview.model.entity.InterviewDialogue;
@@ -26,22 +25,9 @@ import java.util.stream.Collectors;
 public class InterviewAnalysisExpert {
 
     private final ChatClient chatClient;
-    @Autowired
-    private final MysqlInterviewMemory mysqlInterviewMemory;
 
     @Resource
     private InterviewDialogueMapper dialogueMapper;
-    @Resource
-    private ObjectMapper objectMapper;
-    private static final String SYSTEM_PROMPT = """
-            你是一位专精于技术类岗位面试辅导的AI教练，具备丰富的大厂面试经验。
-            - 识别内容阶段（如：自我介绍 / 项目经历 / 技术问答 / 行为问题等）；
-            - 分析表达逻辑，指出亮点与待改进点；
-            - 引导用户补充细节，使用 STAR 法；
-            - 多轮总结建议；
-            - 最终生成“面试反馈报告”。
-            请保持专业、鼓励性的语气，引导用户逐步提升。
-            """;
 
     @Qualifier("RagCloudAdvisor")
     private final Advisor ragCloudAdvisor; // 添加讯飞的知识库
@@ -51,8 +37,7 @@ public class InterviewAnalysisExpert {
      *
      * @param xunFeiChatModel
      */
-    public InterviewAnalysisExpert(ChatModel xunFeiChatModel, MysqlInterviewMemory mysqlInterviewMemory, Advisor ragCloudAdvisor) {
-        this.mysqlInterviewMemory = mysqlInterviewMemory;
+    public InterviewAnalysisExpert(ChatModel xunFeiChatModel, Advisor ragCloudAdvisor) {
         this.ragCloudAdvisor = ragCloudAdvisor;
         this.chatClient = ChatClient.builder(xunFeiChatModel)
 //                .defaultSystem(SYSTEM_PROMPT)  // 这里先不需要基础的聊天提示词，后面的client自己加即可
@@ -138,7 +123,7 @@ public class InterviewAnalysisExpert {
             """, question, answer);
     }
     /**
-     * 【新增】意图分析助手：分析一轮对话并决定下一阶段的状态。
+     * 图分析助手：分析一轮对话并决定下一阶段的状态。
      * @param currentPhase      当前面试阶段
      * @param dialoguesInPhase  当前阶段发生的所有对话
      * @return 结构化的决策结果
@@ -156,7 +141,7 @@ public class InterviewAnalysisExpert {
     }
 
     /**
-     * 【新增】为意图分析助手构建专用的、上下文感知的Prompt。
+     * 为意图分析助手构建专用的、上下文感知的Prompt。
      */
     private String buildStateAnalysisPrompt(InterviewPhase currentPhase, List<InterviewDialogue> dialoguesInPhase) {
         // 将当前阶段的对话历史格式化为易于AI阅读的文本

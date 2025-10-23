@@ -118,8 +118,6 @@ public class InterviewExpert {
             return new RealtimeFeedbackDto("AI分析结果解析失败，请稍后重试。", "", "NEEDS_IMPROVEMENT", rawResponse);
         }
     }
-    // 面试过程的对话分析
-
     /**
      * 面试过程：进行面试对话时的交流。
      *
@@ -132,7 +130,7 @@ public class InterviewExpert {
      */
     public Flux<String> aiInterviewByStreamWithProcess(InterviewContext context) {
 
-        // 【核心变更】根据当前阶段动态获取系统提示词，并注入元数据
+        // 根据当前阶段动态获取系统提示词，并注入元数据
         String systemContent = getSystemPromptForPhase(context.getCurrentPhase(), context.getMetadataJson());
 
         log.info("<UNK>ai对话过程<UNK>，阶段: {}", context.getCurrentPhase());
@@ -152,7 +150,7 @@ public class InterviewExpert {
     }
 
     /**
-     * 【已优化】Prompt 工厂：根据面试阶段和元数据生成系统提示词。
+     * Prompt 工厂：根据面试阶段和元数据生成系统提示词。
      */
     private String getSystemPromptForPhase(InterviewPhase phase, String metadataJson) {
         String basePrompt;
@@ -209,7 +207,7 @@ public class InterviewExpert {
                 basePrompt = "面试流程出现异常，请礼貌地结束对话。";
         }
 
-        // 【优化点】在这里的通用原则中加入了针对性的防御指令和约束
+        // 在这里的通用原则中加入了针对性的防御指令和约束
         return String.format("""
         # 核心上下文信息
         这里是本次面试的简历和岗位信息，你之后的所有问题都必须严格围绕这些信息展开：

@@ -1,9 +1,16 @@
 package com.echo.virtual_interview.controller.ai.chatMemory;
 
+import com.echo.virtual_interview.constant.InterviewPhase;
+import com.echo.virtual_interview.constant.TurnCompletionState;
 import com.echo.virtual_interview.controller.ai.InterviewAnalysisExpert;
 import com.echo.virtual_interview.mapper.InterviewDialogueMapper;
+import com.echo.virtual_interview.mapper.InterviewSessionsMapper;
+import com.echo.virtual_interview.model.dto.interview.InterviewContext;
 import com.echo.virtual_interview.model.entity.InterviewDialogue;
+import com.echo.virtual_interview.model.entity.InterviewSessions;
 import com.echo.virtual_interview.service.IInterviewService;
+import com.echo.virtual_interview.service.IInterviewSessionsService;
+import com.echo.virtual_interview.service.impl.InterviewPhaseDecisionAndAnalyzerServiceImpl;
 import jakarta.annotation.Resource;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -23,11 +30,9 @@ import java.util.stream.Collectors;
 @Component
 @RequiredArgsConstructor
 public class MysqlInterviewMemory implements ChatMemory {
-
     private final InterviewDialogueMapper dialogueMapper;
 
-    private final IInterviewService interviewService;
-
+    private final InterviewPhaseDecisionAndAnalyzerServiceImpl interviewPhaseDecisionAndAnalyzerServiceImpl;
     /**
      * 作为所有“回合后处理”的统一入口，完全异步执行。
      */
@@ -74,10 +79,10 @@ public class MysqlInterviewMemory implements ChatMemory {
                 // 5. 触发两个并行的异步分析任务
                 final InterviewDialogue finalCompletedDialogue = completedDialogue;
                 CompletableFuture<Void> contentAnalysis = CompletableFuture.runAsync(() ->
-                        interviewService.performTurnAnalysisAsync(finalCompletedDialogue));
+                        interviewPhaseDecisionAndAnalyzerServiceImpl.performTurnAnalysisAsync(finalCompletedDialogue));
 
                 CompletableFuture<Void> stateAnalysis = CompletableFuture.runAsync(() ->
-                        interviewService.performStateAnalysisAsync(finalCompletedDialogue));
+                        interviewPhaseDecisionAndAnalyzerServiceImpl.performStateAnalysisAsync(finalCompletedDialogue));
 
                 CompletableFuture.allOf(contentAnalysis, stateAnalysis)
                         .thenRun(() -> log.info("【回合处理-3】会话 {} 的所有异步分析任务已派发。", sessionId));
@@ -120,4 +125,6 @@ public class MysqlInterviewMemory implements ChatMemory {
     public void clear(String sessionId) {
         dialogueMapper.deleteBySessionId(sessionId);
     }
+
+
 }

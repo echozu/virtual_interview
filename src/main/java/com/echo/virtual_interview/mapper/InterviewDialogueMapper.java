@@ -45,16 +45,6 @@ public interface InterviewDialogueMapper extends BaseMapper<InterviewDialogue> {
 
     int countTurnsInPhase(@Param("sessionId") String sessionId, @Param("phase") String phase);
 
-    @Update("""
-        UPDATE interview_dialogue 
-        SET phase = #{name} 
-        WHERE session_id = #{sessionId} 
-        AND sequence = (
-            SELECT MAX(sequence) 
-            FROM interview_dialogue 
-            WHERE session_id = #{sessionId}
-        )
-    """)
     void updateLatestDialoguePhase(@Param("sessionId") String sessionId, @Param("name") String name);
 
     @Select("""

@@ -21,8 +21,4 @@ public interface IInterviewService {
     void generateAndSendGreetingAudio(String sessionId, Integer userId);
 
     List<InterviewHistoryCardDTO> getHistoryForUser(Integer userId);
-
-    void performStateAnalysisAsync(InterviewDialogue finalCompletedDialogue);
-
-    void performTurnAnalysisAsync(InterviewDialogue finalCompletedDialogue);
 }
