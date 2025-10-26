@@ -18,6 +18,7 @@ import com.echo.virtual_interview.model.dto.history.InterviewHistoryCardDTO;
 import com.echo.virtual_interview.model.dto.interview.AnalysisReportDTO;
 import com.echo.virtual_interview.model.dto.interview.InterviewContext;
 import com.echo.virtual_interview.model.dto.interview.ResumeAndChannelAnalysisDTO;
+import com.echo.virtual_interview.model.dto.interview.StatusMessage;
 import com.echo.virtual_interview.model.dto.interview.TurnAnalysisResponse;
 import com.echo.virtual_interview.model.dto.interview.audio.AudioResponseDto;
 import com.echo.virtual_interview.model.dto.interview.channel.ChannelDetailDTO;
@@ -103,11 +104,19 @@ public class IInterviewServiceImpl implements IInterviewService {
 
 
     /**
-     * 【最终优化版】面试核心业务流程 - 职责单一，只为提供实时、干净的AI回复流。
-     * 所有的持久化、分析和状态决策逻辑，都由 MessageChatMemoryAdvisor 触发，在 MysqlInterviewMemory 中统一异步处理。
+     * 【用户体验优化版】面试核心业务流程
+     * 
+     * 优化点：
+     * 1. 立即推送"思考中"状态，让用户知道系统在工作
+     * 2. 添加超时处理和优雅降级
+     * 3. 完全解耦分析任务，不阻塞用户体验
+     * 4. 提供详细的状态反馈
      */
     @Override
     public Flux<String> interviewProcess(String message, String sessionId, Integer userId) {
+        // 【优化1 - 立即推送"思考中"状态】
+        sendStatusToUser(userId, sessionId, StatusMessage.thinking());
+        
         // 【步骤A - 准备上下文】
         Mono<InterviewContext> contextMono = Mono.fromCallable(() -> {
             // 准备本轮AI调用所需的上下文
@@ -125,11 +134,80 @@ public class IInterviewServiceImpl implements IInterviewService {
 
         // 【步骤B - 请求AI并返回实时、干净的流】
         return contextMono
-                .flatMapMany(context -> interviewExpert.aiInterviewByStreamWithProcess(context))
+                .flatMapMany(context -> {
+                    // 【优化2 - 推送"生成中"状态】
+                    sendStatusToUser(userId, sessionId, StatusMessage.generating());
+                    return interviewExpert.aiInterviewByStreamWithProcess(context);
+                })
+                // 【优化3 - 添加超时处理】
+                .timeout(Duration.ofSeconds(30))
+                .onErrorResume(java.util.concurrent.TimeoutException.class, e -> {
+                    log.warn("AI响应超时，会话: {}, 使用降级策略", sessionId);
+                    sendStatusToUser(userId, sessionId, StatusMessage.error("响应超时，请稍后重试"));
+                    return getFallbackResponse(sessionId);
+                })
                 .onErrorResume(NoPendingDialogueException.class, e -> {
                     log.debug("已捕获并处理重复的用户消息请求: {}", e.getMessage());
                     return Flux.empty(); // 优雅地处理重复请求
+                })
+                .onErrorResume(Exception.class, e -> {
+                    log.error("面试流程发生异常，会话: {}", sessionId, e);
+                    sendStatusToUser(userId, sessionId, StatusMessage.error("系统繁忙，请稍后重试"));
+                    return getFallbackResponse(sessionId);
+                })
+                // 【优化4 - 流完成时推送状态】
+                .doOnComplete(() -> {
+                    sendStatusToUser(userId, sessionId, StatusMessage.completed());
+                })
+                .doOnError(e -> {
+                    sendStatusToUser(userId, sessionId, StatusMessage.error("处理失败"));
                 });
+    }
+    
+    /**
+     * 【新增】向用户推送状态消息
+     */
+    private void sendStatusToUser(Integer userId, String sessionId, StatusMessage status) {
+        try {
+            messagingTemplate.convertAndSendToUser(
+                userId.toString(),
+                "/queue/interview/status",
+                status
+            );
+            log.debug("已推送状态 {} 给用户 {}, 会话 {}", status.getType(), userId, sessionId);
+        } catch (Exception e) {
+            log.error("推送状态消息失败，用户: {}, 会话: {}", userId, sessionId, e);
+        }
+    }
+    
+    /**
+     * 【新增】降级响应 - 当AI服务失败时返回预设问题
+     */
+    private Flux<String> getFallbackResponse(String sessionId) {
+        try {
+            InterviewSessions session = sessionsMapper.selectById(sessionId);
+            if (session == null) {
+                return Flux.just("抱歉，系统出现问题。请刷新页面重试。");
+            }
+            
+            InterviewPhase phase = InterviewPhase.valueOf(session.getPhase());
+            
+            String fallbackQuestion = switch (phase) {
+                case PROJECT_DEEP_DIVE -> "能详细说说你在这个项目中遇到的最大技术挑战，以及你是如何解决的吗？";
+                case SKILL_PROBING -> "关于刚才提到的技术点，你能深入讲讲它的核心原理或者你的实践经验吗？";
+                case BEHAVIORAL_QUESTION -> "在团队协作中，如果遇到技术方案的分歧，你通常会如何处理？";
+                case CANDIDATE_QNA -> "你对我们公司或这个岗位有什么想了解的吗？";
+                case CLOSING -> "感谢你今天的参与，我们的面试到此结束。祝你好运！";
+                default -> "请继续你的回答。";
+            };
+            
+            log.info("使用降级问题库，会话: {}, 阶段: {}", sessionId, phase);
+            return Flux.just(fallbackQuestion);
+            
+        } catch (Exception e) {
+            log.error("获取降级响应失败", e);
+            return Flux.just("抱歉，我刚才走神了，能否请您重复一下？");
+        }
     }
     // 开启面试
     @Override
@@ -794,7 +872,10 @@ public class IInterviewServiceImpl implements IInterviewService {
         // 1. 数据聚合 (这部分逻辑在调用此方法之前，在 end() 中完成，这里直接使用)
         InterviewSessions session = sessionsMapper.selectById(sessionId);
         List<InterviewDialogue> dialogues = dialogueMapper.selectList(
-                new QueryWrapper<InterviewDialogue>().eq("session_id", sessionId).orderByAsc("sequence")
+                new QueryWrapper<InterviewDialogue>()
+                        .eq("session_id", sessionId)
+                        .ne("sequence", 0)  // 排除 sequence 为 0 的记录
+                        .orderByAsc("sequence")
         );
         List<InterviewAnalysisChunk> chunks = chunkMapper.selectList(
                 new QueryWrapper<InterviewAnalysisChunk>().eq("session_id", sessionId).orderByAsc("created_at")

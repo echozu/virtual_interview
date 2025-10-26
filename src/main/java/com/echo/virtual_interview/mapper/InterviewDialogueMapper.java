@@ -47,11 +47,18 @@ public interface InterviewDialogueMapper extends BaseMapper<InterviewDialogue> {
 
     void updateLatestDialoguePhase(@Param("sessionId") String sessionId, @Param("name") String name);
 
+    /**
+     * 查询指定会话在当前阶段的所有对话
+     * 注意：由于 dialogue.phase 字段可能未及时更新，改为查询当前会话的最新对话
+     * 按 sequence 降序排列，取前 N 条（N 取决于当前阶段的轮数）
+     */
     @Select("""
-        SELECT * FROM interview_dialogue 
-        WHERE session_id = #{sessionId} 
-        AND phase = #{name} 
-        ORDER BY sequence ASC
+        SELECT d.* FROM interview_dialogue d
+        INNER JOIN interview_sessions s ON d.session_id = s.id
+        WHERE d.session_id = #{sessionId}
+        AND d.user_message IS NOT NULL
+        ORDER BY d.sequence DESC
+        LIMIT 5
     """)
     List<InterviewDialogue> selectDialoguesByPhase(@Param("sessionId") String sessionId, @Param("name") String name);
 }

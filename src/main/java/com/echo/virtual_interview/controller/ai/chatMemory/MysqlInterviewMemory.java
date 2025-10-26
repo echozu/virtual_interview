@@ -1,17 +1,10 @@
 package com.echo.virtual_interview.controller.ai.chatMemory;
 
-import com.echo.virtual_interview.constant.InterviewPhase;
-import com.echo.virtual_interview.constant.TurnCompletionState;
-import com.echo.virtual_interview.controller.ai.InterviewAnalysisExpert;
 import com.echo.virtual_interview.mapper.InterviewDialogueMapper;
 import com.echo.virtual_interview.mapper.InterviewSessionsMapper;
-import com.echo.virtual_interview.model.dto.interview.InterviewContext;
 import com.echo.virtual_interview.model.entity.InterviewDialogue;
 import com.echo.virtual_interview.model.entity.InterviewSessions;
-import com.echo.virtual_interview.service.IInterviewService;
-import com.echo.virtual_interview.service.IInterviewSessionsService;
 import com.echo.virtual_interview.service.impl.InterviewPhaseDecisionAndAnalyzerServiceImpl;
-import jakarta.annotation.Resource;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.memory.ChatMemory;
@@ -31,7 +24,7 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class MysqlInterviewMemory implements ChatMemory {
     private final InterviewDialogueMapper dialogueMapper;
-
+    private final InterviewSessionsMapper sessionsMapper;
     private final InterviewPhaseDecisionAndAnalyzerServiceImpl interviewPhaseDecisionAndAnalyzerServiceImpl;
     /**
      * 【最终优化版】作为所有“回合后处理”的统一入口，完全异步执行。
@@ -49,15 +42,40 @@ public class MysqlInterviewMemory implements ChatMemory {
                         // 1. 查找上一轮由AI发出的、等待用户回答的对话记录
                         InterviewDialogue pendingDialogue = dialogueMapper.findLatestPendingDialogue(sessionId);
                         if (pendingDialogue != null) {
-                            // 2. 将用户的回答更新到这条记录中，使之成为一个“已完成”的回合
+                            // 2. 将用户的回答更新到这条记录中，使之成为一个"已完成"的回合
                             pendingDialogue.setUserMessage(message.getText());
-                            dialogueMapper.updateById(pendingDialogue);
-                            log.info("【回合处理-1】已更新会话 {} 第 {} 轮的用户回答。", sessionId, pendingDialogue.getSequence());
-
-                            // 3. 【核心】既然这一轮对话已完整，立即触发两个并行的异步分析任务
-                            log.info("【回合处理-2】为会话 {} 第 {} 轮派发并行的内容分析和状态决策任务。", sessionId, pendingDialogue.getSequence());
-                            interviewPhaseDecisionAndAnalyzerServiceImpl.performTurnAnalysisAsync(pendingDialogue);
-                            interviewPhaseDecisionAndAnalyzerServiceImpl.performStateAnalysisAsync(pendingDialogue); // 第二个参数暂时留空，因为AI的回复还没到
+                            pendingDialogue.setTimestamp(LocalDateTime.now()); // 更新时间戳
+                            
+                            // 【修复】设置当前对话的阶段
+                            InterviewSessions session = sessionsMapper.selectById(sessionId);
+                            if (session != null && session.getPhase() != null) {
+                                pendingDialogue.setPhase(session.getPhase());
+                            }
+                            
+                            int updateResult = dialogueMapper.updateById(pendingDialogue);
+                            
+                            if (updateResult > 0) {
+                                log.info("【回合处理-1】已更新会话 {} 第 {} 轮的用户回答，阶段: {}。", 
+                                        sessionId, pendingDialogue.getSequence(), pendingDialogue.getPhase());
+                                
+                                // 3. 【核心】既然这一轮对话已完整，触发两个并行的异步分析任务
+                                // 内容分析：立即触发（分析当前这一轮的质量）
+                                log.info("【回合处理-2】为会话 {} 第 {} 轮派发内容分析任务。", sessionId, pendingDialogue.getSequence());
+                                interviewPhaseDecisionAndAnalyzerServiceImpl.performTurnAnalysisAsync(pendingDialogue);
+                                
+                                // 状态决策分析：延迟100ms触发，确保数据库事务已提交
+                                log.info("【回合处理-3】为会话 {} 延迟派发状态决策任务（确保数据就绪）。", sessionId);
+                                CompletableFuture.delayedExecutor(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                                        .execute(() -> {
+                                            try {
+                                                interviewPhaseDecisionAndAnalyzerServiceImpl.performStateAnalysisAsync(pendingDialogue);
+                                            } catch (Exception e) {
+                                                log.error("【回合处理】延迟的状态决策任务执行失败，会话 {}", sessionId, e);
+                                            }
+                                        });
+                            } else {
+                                log.error("【回合处理】更新用户回答失败，会话 {} 第 {} 轮", sessionId, pendingDialogue.getSequence());
+                            }
 
                         } else {
                             log.warn("【回合处理】收到用户消息，但没有找到待处理的 AI 提问。会话 {}", sessionId);
@@ -70,8 +88,16 @@ public class MysqlInterviewMemory implements ChatMemory {
                         newAiDialogue.setSequence(maxSequence == null ? 1 : maxSequence + 1);
                         newAiDialogue.setAiMessage(message.getText()); // 存储干净的回复
                         newAiDialogue.setTimestamp(LocalDateTime.now());
+                        
+                        // 【修复】设置当前对话的阶段
+                        InterviewSessions session = sessionsMapper.selectById(sessionId);
+                        if (session != null && session.getPhase() != null) {
+                            newAiDialogue.setPhase(session.getPhase());
+                        }
+                        
                         dialogueMapper.insert(newAiDialogue);
-                        log.info("【回合处理-3】已为会话 {} 创建第 {} 轮的新AI提问。", sessionId, newAiDialogue.getSequence());
+                        log.info("【回合处理-3】已为会话 {} 创建第 {} 轮的新AI提问，阶段: {}。", 
+                                sessionId, newAiDialogue.getSequence(), newAiDialogue.getPhase());
                     }
                 } catch (Exception e) {
                     log.error("【回合处理】在处理消息时发生严重错误, SessionID: {}, 消息类型: {}",

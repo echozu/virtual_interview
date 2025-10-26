@@ -99,6 +99,11 @@ public class AsrProcessingService {
     private final Map<String, XunfeiAstClient> activeAstClients = new ConcurrentHashMap<>();
     // ASR客户端的映射
     private final Map<String, IflytekAsrClient> activeAsrClients = new ConcurrentHashMap<>();
+    
+    // 【AST专用】存储每个seg_id对应的最新识别文本（按官方示例）
+    private final Map<String, Map<Integer, String>> astSegmentResults = new ConcurrentHashMap<>();
+    // 【AST专用】存储最终识别结果（只有当seg的ls=true时才追加到这里）
+    private final Map<String, StringBuilder> astFinalResults = new ConcurrentHashMap<>();
 
     private final ScheduledExecutorService sendingScheduler;
     // 定义用户实时转写文本的目标地址
@@ -350,15 +355,50 @@ public class AsrProcessingService {
         audioQueues.put(sessionId, new LinkedBlockingQueue<>());
         // 【新增】初始化处理标志位为 false
         hasProcessedFlags.put(sessionId, new AtomicBoolean(false));
+        
+        // 【AST专用】初始化seg_id结果映射和最终结果
+        astSegmentResults.put(sessionId, new ConcurrentHashMap<>());
+        astFinalResults.put(sessionId, new StringBuilder());
 
         try {
-            Consumer<String> onMessageCallback = (transcribedText) -> {
-                StringBuilder buffer = transcriptBuffers.get(sessionId);
-                if (StringUtils.hasText(transcribedText) && buffer != null) {
-                    // 【修复】讯飞返回的是累积性结果，直接替换而非追加，避免重复
-                    log.info("[实时转写-AST] 会话: {} 更新文本: '{}'", sessionId, transcribedText);
-                    buffer.setLength(0); // 清空缓冲区
-                    buffer.append(transcribedText); // 用最新的累积结果替换
+            XunfeiAstClient.AsrResultCallback onMessageCallback = (segId, text, isLast) -> {
+                Map<Integer, String> segmentMap = astSegmentResults.get(sessionId);
+                StringBuilder finalResult = astFinalResults.get(sessionId);
+                
+                if (segmentMap != null && finalResult != null && StringUtils.hasText(text)) {
+                    String existingText = segmentMap.get(segId);
+                    
+                    if (existingText == null) {
+                        // 首次收到该seg_id的文本
+                        segmentMap.put(segId, text);
+                        log.info("[实时转写-AST] 会话: {} | seg_id={} | 首次 | 文本='{}'", 
+                                sessionId, segId, text);
+                    } else if (text.contains(existingText)) {
+                        // 新文本包含旧文本 → 累积更新，替换
+                        segmentMap.put(segId, text);
+                        log.info("[实时转写-AST] 会话: {} | seg_id={} | 累积更新 | 旧='{}'字 | 新='{}'字", 
+                                sessionId, segId, existingText.length(), text.length());
+                    } else if (existingText.contains(text)) {
+                        // 旧文本包含新文本 → 可能是标点修正，忽略
+                        log.debug("[实时转写-AST] 会话: {} | seg_id={} | 标点修正 | 忽略文本='{}'", 
+                                sessionId, segId, text);
+                    } else {
+                        // 新旧文本无包含关系 → 新内容，追加到finalResult
+                        finalResult.append(existingText);
+                        segmentMap.put(segId, text);
+                        log.info("[实时转写-AST] 会话: {} | seg_id={} | 新内容追加 | 追加='{}'，新段='{}'", 
+                                sessionId, segId, existingText, text);
+                    }
+                    
+                    // 如果该段识别结束，添加到最终结果
+                    if (isLast) {
+                        String finalSegText = segmentMap.get(segId);
+                        if (!finalResult.toString().contains(finalSegText)) {
+                            finalResult.append(finalSegText);
+                        }
+                        log.info("[实时转写-AST] 会话: {} | seg_id={} 已结束，最终结果: '{}'", 
+                                sessionId, segId, finalResult.toString());
+                    }
                 }
             };
 
@@ -372,8 +412,21 @@ public class AsrProcessingService {
                 }
 
                 log.info("AST连接关闭，开始处理会话 {} 的完整转写结果并清理资源。", sessionId);
-                StringBuilder finalTranscriptBuilder = transcriptBuffers.get(sessionId);
+                StringBuilder finalTranscriptBuilder = astFinalResults.get(sessionId);
+                Map<Integer, String> segmentMap = astSegmentResults.get(sessionId);
                 String fullText = (finalTranscriptBuilder != null) ? finalTranscriptBuilder.toString().trim() : "";
+                
+                // 【修复】追加最后一段未完成的文本（如果存在且未包含在finalResult中）
+                if (segmentMap != null && !segmentMap.isEmpty()) {
+                    String lastSegment = segmentMap.get(0); // 通常seg_id为0
+                    if (lastSegment != null && !fullText.contains(lastSegment)) {
+                        fullText = fullText + lastSegment;
+                        log.info("[业务流-AST] 追加最后一段文本: '{}'", lastSegment);
+                    }
+                }
+                
+                fullText = fullText.trim();
+                
                 if (StringUtils.hasText(fullText)) {
                     log.info("[业务流-AST] 会话: {}, 用户: {}. 完整识别文本: '{}'，即将发送给AI处理。", sessionId, userId, fullText);
                     interviewService.interviewProcess(fullText, sessionId, userId)
@@ -566,33 +619,85 @@ public class AsrProcessingService {
 
         transcriptBuffers.put(sessionId, new StringBuilder());
         audioQueues.put(sessionId, new LinkedBlockingQueue<>());
+        
+        // 【AST专用】初始化seg_id结果映射和最终结果
+        astSegmentResults.put(sessionId, new ConcurrentHashMap<>());
+        astFinalResults.put(sessionId, new StringBuilder());
 
         try {
             // 创建消息回调：处理实时识别结果
-            Consumer<String> onMessageCallback = (transcribedText) -> {
-                // 【修复】讯飞返回的是累积性结果，直接替换而非追加
-                StringBuilder buffer = transcriptBuffers.get(sessionId);
-                if (StringUtils.hasText(transcribedText) && buffer != null) {
-                    log.info("[实时转写-AST-TTS] 会话: {} 更新文本: '{}'", sessionId, transcribedText);
-                    buffer.setLength(0); // 清空缓冲区
-                    buffer.append(transcribedText); // 用最新的累积结果替换
-                }
-
-                // 将实时转写文本块发送给前端
-                if (StringUtils.hasText(transcribedText)) {
-                    messagingTemplate.convertAndSendToUser(
-                            userId.toString(),
-                            DEST_USER_TRANSCRIPT,
-                            new ChatMessage("user", transcribedText)
-                    );
+            XunfeiAstClient.AsrResultCallback onMessageCallback = (segId, text, isLast) -> {
+                Map<Integer, String> segmentMap = astSegmentResults.get(sessionId);
+                StringBuilder finalResult = astFinalResults.get(sessionId);
+                
+                if (segmentMap != null && finalResult != null && StringUtils.hasText(text)) {
+                    String existingText = segmentMap.get(segId);
+                    
+                    if (existingText == null) {
+                        // 首次收到该seg_id的文本
+                        segmentMap.put(segId, text);
+                        log.info("[实时转写-AST-TTS] 会话: {} | seg_id={} | 首次 | 文本='{}'", 
+                                sessionId, segId, text);
+                    } else if (text.contains(existingText)) {
+                        // 新文本包含旧文本 → 累积更新，替换
+                        segmentMap.put(segId, text);
+                        log.info("[实时转写-AST-TTS] 会话: {} | seg_id={} | 累积更新 | 旧={}字 | 新={}字", 
+                                sessionId, segId, existingText.length(), text.length());
+                    } else if (existingText.contains(text)) {
+                        // 旧文本包含新文本 → 可能是标点修正，忽略
+                        log.debug("[实时转写-AST-TTS] 会话: {} | seg_id={} | 标点修正 | 忽略", 
+                                sessionId, segId);
+                    } else {
+                        // 新旧文本无包含关系 → 新内容，追加到finalResult
+                        finalResult.append(existingText);
+                        segmentMap.put(segId, text);
+                        log.info("[实时转写-AST-TTS] 会话: {} | seg_id={} | 新内容追加 | 追加='{}'，新段='{}'", 
+                                sessionId, segId, existingText, text);
+                        
+                        // 实时发送已完成的段到前端
+                        messagingTemplate.convertAndSendToUser(
+                                userId.toString(),
+                                DEST_USER_TRANSCRIPT,
+                                new ChatMessage("user", existingText)
+                        );
+                    }
+                    
+                    // 如果该段识别结束，添加到最终结果
+                    if (isLast) {
+                        String finalSegText = segmentMap.get(segId);
+                        if (!finalResult.toString().contains(finalSegText)) {
+                            finalResult.append(finalSegText);
+                        }
+                        log.info("[实时转写-AST-TTS] 会话: {} | seg_id={} 已结束，最终结果: '{}'", 
+                                sessionId, segId, finalResult.toString());
+                        
+                        // 将最后一段完整文本发送给前端
+                        messagingTemplate.convertAndSendToUser(
+                                userId.toString(),
+                                DEST_USER_TRANSCRIPT,
+                                new ChatMessage("user", finalSegText)
+                        );
+                    }
                 }
             };
 
             // 创建关闭回调
             Runnable onCloseCallback = () -> {
                 log.info("AST连接关闭，开始处理会话 {} 的完整转写结果。", sessionId);
-                StringBuilder finalTranscriptBuilder = transcriptBuffers.get(sessionId);
+                StringBuilder finalTranscriptBuilder = astFinalResults.get(sessionId);
+                Map<Integer, String> segmentMap = astSegmentResults.get(sessionId);
                 String fullText = (finalTranscriptBuilder != null) ? finalTranscriptBuilder.toString().trim() : "";
+
+                // 【修复】追加最后一段未完成的文本（如果存在且未包含在finalResult中）
+                if (segmentMap != null && !segmentMap.isEmpty()) {
+                    String lastSegment = segmentMap.get(0); // 通常seg_id为0
+                    if (lastSegment != null && !fullText.contains(lastSegment)) {
+                        fullText = fullText + lastSegment;
+                        log.info("[业务流-AST-TTS] 追加最后一段文本: '{}'", lastSegment);
+                    }
+                }
+                
+                fullText = fullText.trim();
 
                 if (StringUtils.hasText(fullText)) {
                     // 调用响应式处理方法
@@ -705,6 +810,13 @@ public class AsrProcessingService {
             }
 
             transcriptBuffers.remove(sessionId);
+            
+            // 【AST专用】清理seg_id结果和最终结果
+            astSegmentResults.remove(sessionId);
+            astFinalResults.remove(sessionId);
+            
+            // 清理处理标志位
+            hasProcessedFlags.remove(sessionId);
 
             log.info("会话 {} 的资源清理完毕。", sessionId);
         } finally {

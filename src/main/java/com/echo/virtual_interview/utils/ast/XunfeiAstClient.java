@@ -1,7 +1,6 @@
 package com.echo.virtual_interview.utils.ast;
 
 import lombok.Getter;
-import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import org.java_websocket.client.WebSocketClient;
 import org.java_websocket.handshake.ServerHandshake;
@@ -18,7 +17,6 @@ import java.util.*;
 import java.util.Base64;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
 
 /**
  * 讯飞实时语音转写大模型客户端
@@ -26,6 +24,19 @@ import java.util.function.Consumer;
  */
 @Slf4j
 public class XunfeiAstClient {
+    
+    /**
+     * ASR识别结果回调接口
+     */
+    public interface AsrResultCallback {
+        /**
+         * 处理识别结果
+         * @param segId 语音段ID
+         * @param text 识别文本
+         * @param isLast 该段是否识别结束
+         */
+        void onResult(int segId, String text, boolean isLast);
+    }
     // 配置参数
     private static final String AUDIO_ENCODE = "pcm_s16le";
     private static final String LANG = "autodialect";
@@ -44,11 +55,11 @@ public class XunfeiAstClient {
     private String sessionId;
     
     // 回调函数
-    private final Consumer<String> messageCallback;
+    private final AsrResultCallback messageCallback;
     private final Runnable closeCallback;
 
     public XunfeiAstClient(String appId, String accessKeyId, String accessKeySecret,
-                          Consumer<String> messageCallback, Runnable closeCallback) {
+                          AsrResultCallback messageCallback, Runnable closeCallback) {
         this.appId = appId;
         this.accessKeyId = accessKeyId;
         this.accessKeySecret = accessKeySecret;
@@ -131,13 +142,18 @@ public class XunfeiAstClient {
     }
 
     /**
-     * 处理识别结果，提取文本内容
+     * 处理识别结果，提取文本内容、seg_id 和 ls 标识
      */
     private void handleRecognitionResult(JSONObject json) {
         try {
             JSONObject data = json.getJSONObject("data");
             JSONObject cn = data.getJSONObject("cn");
             JSONObject st = cn.getJSONObject("st");
+            
+            // 提取 seg_id 和 ls（是否为该段最后一次识别结果）
+            int segId = st.optInt("seg_id", 0);
+            boolean isLast = st.optBoolean("ls", false);
+            
             JSONArray rtArray = st.getJSONArray("rt");
             
             StringBuilder textBuilder = new StringBuilder();
@@ -160,7 +176,8 @@ public class XunfeiAstClient {
             
             String recognizedText = textBuilder.toString();
             if (!recognizedText.isEmpty() && messageCallback != null) {
-                messageCallback.accept(recognizedText);
+                log.debug("seg_id={}, isLast={}, text={}", segId, isLast, recognizedText);
+                messageCallback.onResult(segId, recognizedText, isLast);
             }
         } catch (Exception e) {
             log.error("解析转写结果失败", e);

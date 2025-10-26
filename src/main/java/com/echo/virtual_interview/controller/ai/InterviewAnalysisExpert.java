@@ -6,14 +6,12 @@ import com.echo.virtual_interview.controller.ai.advisor.MyLoggerAdvisor;
 import com.echo.virtual_interview.mapper.InterviewDialogueMapper;
 import com.echo.virtual_interview.model.dto.interview.TurnAnalysisResponse;
 import com.echo.virtual_interview.model.entity.InterviewDialogue;
-import com.echo.virtual_interview.service.impl.InterviewPhaseDecisionAndAnalyzerServiceImpl;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.api.Advisor;
 import org.springframework.ai.chat.model.ChatModel;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
@@ -29,6 +27,9 @@ public class InterviewAnalysisExpert {
 
     @Resource
     private InterviewDialogueMapper dialogueMapper;
+    
+    @Resource
+    private ObjectMapper objectMapper; // 用于手动解析 JSON
 
     @Qualifier("RagCloudAdvisor")
     private final Advisor ragCloudAdvisor; // 添加讯飞的知识库
@@ -141,15 +142,61 @@ public class InterviewAnalysisExpert {
     public TurnCompletionState analyzeTurnCompletionState(InterviewPhase currentPhase, List<InterviewDialogue> dialoguesInPhase) {
         String analysisPrompt = buildStateAnalysisPrompt(currentPhase, dialoguesInPhase);
 
-        log.info("启动意图分析，当前阶段: {}", currentPhase);
+        log.info("启动意图分析，当前阶段: {}, 对话数量: {}", currentPhase, dialoguesInPhase.size());
 
-        // 使用 .entity() 方法让 Spring AI 自动将返回的 TEXT 转换为 Enum
-        DecisionResponse response = chatClient.prompt()
-                .user(analysisPrompt)
-                .call()
-                .entity(DecisionResponse.class);
-        // 从响应对象中返回真正的枚举值
-        return response.decision();
+        try {
+            // 先获取原始响应内容，进行清理后再解析
+            String rawResponse = chatClient.prompt()
+                    .user(analysisPrompt)
+                    .call()
+                    .content();
+            
+            log.debug("AI 原始响应: {}", rawResponse);
+            
+            // 清理响应内容：移除 markdown 标记、多余的引号等
+            String cleanedJson = cleanJsonResponse(rawResponse);
+            log.debug("清理后的 JSON: {}", cleanedJson);
+            
+            // 手动解析 JSON
+            DecisionResponse response = objectMapper.readValue(cleanedJson, DecisionResponse.class);
+            log.info("意图分析结果: {}", response.decision());
+            
+            return response.decision();
+            
+        } catch (Exception e) {
+            log.error("意图分析失败，当前阶段: {}, 错误: {}", currentPhase, e.getMessage(), e);
+            // 返回 null，让调用方使用兜底策略
+            return null;
+        }
+    }
+    
+    /**
+     * 清理 AI 返回的 JSON 响应，移除常见的格式问题
+     */
+    private String cleanJsonResponse(String rawResponse) {
+        if (rawResponse == null || rawResponse.trim().isEmpty()) {
+            return "{}";
+        }
+        
+        String cleaned = rawResponse.trim();
+        
+        // 移除 markdown 代码块标记
+        cleaned = cleaned.replaceAll("```json\\s*", "");
+        cleaned = cleaned.replaceAll("```\\s*", "");
+        
+        // 查找第一个 { 和最后一个 }
+        int firstBrace = cleaned.indexOf('{');
+        int lastBrace = cleaned.lastIndexOf('}');
+        
+        if (firstBrace != -1 && lastBrace != -1 && lastBrace > firstBrace) {
+            cleaned = cleaned.substring(firstBrace, lastBrace + 1);
+        }
+        
+        // 修复常见的引号问题：如果 decision 的值被多层引号包裹
+        // 例如: "decision": "'COMPLETED_MOVE_ON'" 或 "decision": "\"COMPLETED_MOVE_ON\""
+        cleaned = cleaned.replaceAll("\"decision\"\\s*:\\s*['\"]([A-Z_]+)['\"]", "\"decision\":\"$1\"");
+        
+        return cleaned;
     }
 
     /**
@@ -157,9 +204,22 @@ public class InterviewAnalysisExpert {
      */
     private String buildStateAnalysisPrompt(InterviewPhase currentPhase, List<InterviewDialogue> dialoguesInPhase) {
         // 将当前阶段的对话历史格式化为易于AI阅读的文本
-        String phaseHistory = dialoguesInPhase.stream()
-                .map(d -> String.format("面试官提问: \"%s\"\n候选人回答: \"%s\"", d.getAiMessage(), d.getUserMessage()))
-                .collect(Collectors.joining("\n---\n"));
+        String phaseHistory;
+        if (dialoguesInPhase == null || dialoguesInPhase.isEmpty()) {
+            phaseHistory = "(暂无对话记录)";
+            log.warn("构建意图分析 Prompt 时，对话列表为空，阶段: {}", currentPhase);
+        } else {
+            phaseHistory = dialoguesInPhase.stream()
+                    .filter(d -> d.getAiMessage() != null && d.getUserMessage() != null) // 过滤不完整的对话
+                    .map(d -> String.format("面试官提问: \"%s\"\n候选人回答: \"%s\"", 
+                            d.getAiMessage(), d.getUserMessage()))
+                    .collect(Collectors.joining("\n---\n"));
+            
+            if (phaseHistory.trim().isEmpty()) {
+                phaseHistory = "(对话记录不完整，无法分析)";
+                log.warn("构建意图分析 Prompt 时，所有对话都不完整，阶段: {}", currentPhase);
+            }
+        }
 
         InterviewPhase nextPhase = currentPhase.next(); // 获取理论上的下一个阶段
 
