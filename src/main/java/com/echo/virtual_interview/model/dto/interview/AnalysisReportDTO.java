@@ -24,6 +24,26 @@ public record AnalysisReportDTO(
     @JsonProperty("overall_score") BigDecimal overallScore,
     @JsonProperty("overall_analysis") String overallAnalysis
 ) {
+    // 空报告：创建一个空的报告，用于处理AI生成报告失败的情况
+    public static final AnalysisReportDTO EMPTY_REPORT = new AnalysisReportDTO(
+            "",
+            BigDecimal.ZERO,
+            BigDecimal.ZERO,
+            BigDecimal.ZERO,
+            BigDecimal.ZERO,
+            BigDecimal.ZERO,
+            BigDecimal.ZERO,
+            "",
+            "",
+            List.of(),
+            "",
+            Map.of(),
+            Map.of(),
+            BigDecimal.ZERO,
+            ""
+    );
+
+
     // 内部记录，用于JSON数组的结构化
     public record TensionPoint(String time, int value) {}
     public record QuestionAnalysis(String question, String answer, BigDecimal score, String suggestion) {}

@@ -125,20 +125,12 @@ public class IInterviewServiceImpl implements IInterviewService {
 
         // 【步骤B - 请求AI并返回实时、干净的流】
         return contextMono
-                .flatMapMany(context -> {
-                    // 请求 AI 原始流式响应（在新Prompt下，它本身就是干净的）
-                    return interviewExpert.aiInterviewByStreamWithProcess(context);
-                })
+                .flatMapMany(context -> interviewExpert.aiInterviewByStreamWithProcess(context))
                 .onErrorResume(NoPendingDialogueException.class, e -> {
                     log.debug("已捕获并处理重复的用户消息请求: {}", e.getMessage());
                     return Flux.empty(); // 优雅地处理重复请求
                 });
     }
-
-
-
-
-
     // 开启面试
     @Override
     public String start(Long channelId) {
@@ -276,52 +268,93 @@ public class IInterviewServiceImpl implements IInterviewService {
     @Override
     @Async("taskExecutor")
     public void end(Integer userId, String sessionId) {
-        //结束面试时需要做的
+        // 结束面试时需要做的
         InterviewSessions interviewSessionsOld = sessionsMapper.selectById(sessionId);
+        if (interviewSessionsOld == null) {
+            log.warn("会话 {} 不存在，无法结束分析", sessionId);
+            return;
+        }
+
         String status = interviewSessionsOld.getStatus();
-        if (status.equals("已完成")) {
+        if ("已完成".equals(status)) {
             throw new BusinessException(ErrorCode.OPERATION_ERROR, "已经完成面试，无需再次分析");
         }
-        //1.断开连接 【前端已自主完成】
 
-        //2.完善视频每一轮对话的分析（现在得去找一些 哪里存储了interview_dialogue 这里应该得加逻辑去分析每一轮对话【在interviewProcess已经实现了】
+        // 1. 断开连接 【前端已自主完成】
 
-        //3.完善视频流分析，analysis_chunk (属于那一轮对话的分析？）、完善interview_analysis_chunk的start_time_seconds、end_time_seconds、dialogue_id
+        // 2. 完善视频每一轮对话的分析（在interviewProcess已实现）
+
+        // 3. 完善视频流分析：analysis_chunk 的 start_time_seconds、end_time_seconds、dialogue_id
         fitTable(sessionId);
+
         InterviewSessions session = sessionsMapper.selectById(sessionId);
+        if (session == null) {
+            log.error("会话 {} 在 fitTable 后仍不存在", sessionId);
+            return;
+        }
+
         // ========================【新增】步骤 3.5: 预处理关键指标 ========================
         log.info("开始为会话 {} 预处理关键行为指标...", sessionId);
+
         // 重新获取数据，因为 fitTable() 可能已经更新了它们
-        List<InterviewDialogue> dialogues = dialogueMapper.selectList(
+        List<InterviewDialogue> rawDialogues = dialogueMapper.selectList(
                 new QueryWrapper<InterviewDialogue>().eq("session_id", sessionId).orderByAsc("sequence")
         );
+
+        // 跳过第0条记录（通常是系统提示或无效对话）
+        List<InterviewDialogue> dialogues = rawDialogues.size() > 1
+                ? rawDialogues.subList(1, rawDialogues.size())
+                : Collections.emptyList();
+
         List<InterviewAnalysisChunk> chunks = chunkMapper.selectList(
                 new QueryWrapper<InterviewAnalysisChunk>().eq("session_id", sessionId).orderByAsc("start_time_seconds")
         );
 
-        // 3.5.1 提取紧张度曲线数据
-        List<Map<String, Object>> tensionCurve = extractTensionCurveData(chunks);
+        // 初始化默认值，防止后续空指针
+        List<Map<String, Object>> tensionCurve = Collections.emptyList();
+        Map<String, Integer> fillerWords = Collections.emptyMap();
+        Map<String, Double> eyeContact = Collections.emptyMap();
 
-        // 3.5.2 提取口头禅使用频率
-        Map<String, Integer> fillerWords = extractFillerWordUsage(dialogues);
+        // 只有在数据存在时才执行提取逻辑
+        if (!chunks.isEmpty()) {
+            tensionCurve = extractTensionCurveData(chunks);
+            // 确保 tensionCurve 不为 null
+            if (tensionCurve == null) tensionCurve = Collections.emptyList();
+        } else {
+            log.warn("会话 {} 无 analysis chunks，跳过紧张度分析", sessionId);
+        }
 
-        // 3.5.3 提取眼神交流数据
-        Map<String, Double> eyeContact = extractEyeContactData(chunks, dialogues);
+        if (!dialogues.isEmpty()) {
+            fillerWords = extractFillerWordUsage(dialogues);
+            if (fillerWords == null) fillerWords = Collections.emptyMap();
+        } else {
+            log.warn("会话 {} 无有效对话（跳过第0条后为空），跳过口头禅分析", sessionId);
+        }
+
+        if (!chunks.isEmpty() && !dialogues.isEmpty()) {
+            eyeContact = extractEyeContactData(chunks, dialogues);
+            if (eyeContact == null) eyeContact = Collections.emptyMap();
+        } else {
+            log.warn("会话 {} 缺少 chunks 或 dialogues，跳过眼神交流分析", sessionId);
+        }
+
         // ==============================================================================
 
-
         // 步骤 4: 根据得到的所有分析结果，生成最终分析报告
-        // 4.1 将预处理结果一同传入，生成最终的提示词
         String finalPrompt = generatePrompt(sessionId, tensionCurve, fillerWords, eyeContact);
 
-        // 4.2 交给AI (这部分不变)
-        AnalysisReportDTO reportDTO = interviewExpert.aiInterviewWithAnalysisReport(finalPrompt);
+        // 4.2 交给AI
+        AnalysisReportDTO reportDTO;
+        try {
+            reportDTO = interviewExpert.aiInterviewWithAnalysisReport(finalPrompt);
+        } catch (Exception e) {
+            log.error("AI 生成报告失败，会话: {}", sessionId, e);
+            // 创建一个空报告
+            reportDTO=AnalysisReportDTO.EMPTY_REPORT;
+        }
 
-        // 步骤 5: 数据持久化 (这部分不变)
-        // 注意：reportDTO 中由AI生成的字段（如 tension_curve_data）可能会覆盖我们的精确计算。
-        // 在 saveReportData 中可以考虑用我们自己计算的值来强制覆盖AI的输出。
+        // 步骤 5: 数据持久化
         saveReportData(session, reportDTO, tensionCurve, fillerWords, eyeContact);
-
     }
 
     /**

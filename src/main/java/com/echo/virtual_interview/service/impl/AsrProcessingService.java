@@ -355,8 +355,10 @@ public class AsrProcessingService {
             Consumer<String> onMessageCallback = (transcribedText) -> {
                 StringBuilder buffer = transcriptBuffers.get(sessionId);
                 if (StringUtils.hasText(transcribedText) && buffer != null) {
-                    log.info("[实时转写-AST] 会话: {} 追加文本: '{}'", sessionId, transcribedText);
-                    buffer.append(transcribedText);
+                    // 【修复】讯飞返回的是累积性结果，直接替换而非追加，避免重复
+                    log.info("[实时转写-AST] 会话: {} 更新文本: '{}'", sessionId, transcribedText);
+                    buffer.setLength(0); // 清空缓冲区
+                    buffer.append(transcribedText); // 用最新的累积结果替换
                 }
             };
 
@@ -568,11 +570,12 @@ public class AsrProcessingService {
         try {
             // 创建消息回调：处理实时识别结果
             Consumer<String> onMessageCallback = (transcribedText) -> {
-                // 将结果追加到内部缓冲区，用于最后生成完整文本
+                // 【修复】讯飞返回的是累积性结果，直接替换而非追加
                 StringBuilder buffer = transcriptBuffers.get(sessionId);
                 if (StringUtils.hasText(transcribedText) && buffer != null) {
-                    log.info("[实时转写-AST-TTS] 会话: {} 追加文本: '{}'", sessionId, transcribedText);
-                    buffer.append(transcribedText);
+                    log.info("[实时转写-AST-TTS] 会话: {} 更新文本: '{}'", sessionId, transcribedText);
+                    buffer.setLength(0); // 清空缓冲区
+                    buffer.append(transcribedText); // 用最新的累积结果替换
                 }
 
                 // 将实时转写文本块发送给前端

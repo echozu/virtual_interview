@@ -77,9 +77,11 @@ public class InterviewPhaseDecisionAndAnalyzerServiceImpl {
                         context.getCurrentPhase(),
                         dialoguesInPhase
                 );
+                log.info("状态分析结果: {}", decision);
                 log.info("状态分析AI决策结果: {}", decision);
 
                 // 结合AI决策和固定规则进行最终判断
+                // todo:1.分析延迟问题 2.是否要改为判断上一个decision
                 if (shouldTransition(decision, context)) {
                     InterviewPhase nextPhase = context.getCurrentPhase().next();
                     sessionsService.updatePhase(context.getSessionId(), nextPhase);
@@ -144,6 +146,9 @@ public class InterviewPhaseDecisionAndAnalyzerServiceImpl {
      * 最终决策逻辑：结合AI建议和固定规则
      */
     private boolean shouldTransition(TurnCompletionState decision, InterviewContext context) {
+        if(decision == null){
+            return false;
+        }
         if (decision == TurnCompletionState.COMPLETED_MOVE_ON) {
             return true;
         }

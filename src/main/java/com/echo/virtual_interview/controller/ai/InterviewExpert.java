@@ -160,6 +160,7 @@ public class InterviewExpert {
                 basePrompt = """
                 # 任务: 项目经历深挖
                 你是一位AI技术面试官，当前处于【项目深挖】阶段。
+                0.  用户将会发来一段自我介绍，你将其简短回复：感谢您的自我介绍，然后根据自我介绍的内容或者简历信息引导项目深挖问题。
                 1.  你的**唯一目标**是深入考察候选人简历中的项目经历。
                 2.  从简历中选择 1-2 个最核心、与岗位最匹配的项目开始提问。
                 3.  围绕项目的技术栈、个人职责、遇到的挑战、解决方案和最终成果进行 2-3 轮追问。
@@ -259,32 +260,7 @@ public class InterviewExpert {
         log.info("成功从AI获取到会话的结构化报告{}", reportDTO);
         return reportDTO;
     }
-    // 面试开始时，简化用户的简历和频道信息存入ai对话
-    public ResumeAndChannelAnalysisDTO aiInterviewWithResumeAndChannelAnalysis(String finalPrompt) {
-        log.info("面试分析输入给ai的最终提示词：{}", finalPrompt);
-        ResumeAndChannelAnalysisDTO reportDTO = null;
-        try {
-            reportDTO = this.chatClient.prompt()
-                    .user(finalPrompt)
-                    .call()
-                    .entity(ResumeAndChannelAnalysisDTO.class);
 
-            // 步骤 4: 使用ObjectMapper手动解析清理后的纯净JSON
-        } catch (Exception e) {
-            log.error("调用AI生成报告失败，sessionId: 错误: ,{}", e.getMessage());
-        }
-        log.info("成功从AI获取到会话的结构化报告{}", reportDTO);
-        return reportDTO;
-    }
-
-
-    public TurnAnalysisResponse aiInterviewWithDialogue(String analysisPrompt) {
-        return this.chatClient
-                .prompt()
-                .user(analysisPrompt)
-                .call()
-                .entity(TurnAnalysisResponse.class);
-    }
 
     public String aiInterviewByAnalysis(String aiPrompt, String aiMessage) {
         return this.chatClient

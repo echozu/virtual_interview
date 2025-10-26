@@ -6,6 +6,7 @@ import com.echo.virtual_interview.controller.ai.advisor.MyLoggerAdvisor;
 import com.echo.virtual_interview.mapper.InterviewDialogueMapper;
 import com.echo.virtual_interview.model.dto.interview.TurnAnalysisResponse;
 import com.echo.virtual_interview.model.entity.InterviewDialogue;
+import com.echo.virtual_interview.service.impl.InterviewPhaseDecisionAndAnalyzerServiceImpl;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -102,42 +103,53 @@ public class InterviewAnalysisExpert {
      */
     private String buildTurnAnalysisPrompt(String question, String answer) {
         return String.format("""
-            # 角色
-            你是一位专业的面试分析AI助手。
-
-            # 核心任务
-            根据面试官的问题和候选人的回答，进行客观、简洁、深入的分析。你的分析需要基于以下维度：
-            - **回答相关性**: 回答是否直接命中了问题的核心？
-            - **技术深度/逻辑性**: 回答是否展现了足够的技术深度（技术问题）或清晰的逻辑思维（行为问题）？
-            - **结构与清晰度**: 回答的组织结构是否清晰，语言表达是否流畅？
-            - **亮点与不足**: 回答中有哪些突出的亮点或明显的不足？
-
-            # 分析对象
-            - **面试官提问**: "%s"
-            - **候选人回答**: "%s"
-
-            # 在输出中，各名称代表的含义是：
-              - **turnScore**：(int)范围1-100，综合评估候选人本轮表现的分数,
-              - **turnSuggestion**: （String）针对候选人的回答，提出1-2点具体、可执行的改进建议。语言要精炼、有建设性。,
-              - **turnAnalysis**: （String）一段综合分析文本，融合'核心任务'中提到的四个分析维度。先总结亮点，再指出不足。例如：候选人的回答展现了...，但在...方面稍有欠缺。
-            """, question, answer);
+                # 角色
+                你是一位专业的面试分析AI助手。
+                
+                # 核心任务
+                根据面试官的问题和候选人的回答，进行客观、简洁、深入的分析。你的分析需要基于以下维度：
+                - **回答相关性**: 回答是否直接命中了问题的核心？
+                - **技术深度/逻辑性**: 回答是否展现了足够的技术深度（技术问题）或清晰的逻辑思维（行为问题）？
+                - **结构与清晰度**: 回答的组织结构是否清晰，语言表达是否流畅？
+                - **亮点与不足**: 回答中有哪些突出的亮点或明显的不足？
+                
+                # 分析对象
+                - **面试官提问**: "%s"
+                - **候选人回答**: "%s"
+                
+                # 在输出中，各名称代表的含义是：
+                  - **turnScore**：(int)范围1-100，综合评估候选人本轮表现的分数,
+                  - **turnSuggestion**: （String）针对候选人的回答，提出1-2点具体、可执行的改进建议。语言要精炼、有建设性。,
+                  - **turnAnalysis**: （String）一段综合分析文本，融合'核心任务'中提到的四个分析维度。先总结亮点，再指出不足。例如：候选人的回答展现了...，但在...方面稍有欠缺。
+                """, question, answer);
     }
+
+    // 这个Record的结构与AI返回的JSON完全对应
+    public record DecisionResponse(
+            TurnCompletionState decision
+    ) {
+    }
+
     /**
      * 图分析助手：分析一轮对话并决定下一阶段的状态。
-     * @param currentPhase      当前面试阶段
-     * @param dialoguesInPhase  当前阶段发生的所有对话
+     *
+     * @param currentPhase     当前面试阶段
+     * @param dialoguesInPhase 当前阶段发生的所有对话
      * @return 结构化的决策结果
      */
+
     public TurnCompletionState analyzeTurnCompletionState(InterviewPhase currentPhase, List<InterviewDialogue> dialoguesInPhase) {
         String analysisPrompt = buildStateAnalysisPrompt(currentPhase, dialoguesInPhase);
 
         log.info("启动意图分析，当前阶段: {}", currentPhase);
 
         // 使用 .entity() 方法让 Spring AI 自动将返回的 TEXT 转换为 Enum
-        return chatClient.prompt()
-                .system(analysisPrompt)
+        DecisionResponse response = chatClient.prompt()
+                .user(analysisPrompt)
                 .call()
-                .entity(TurnCompletionState.class);
+                .entity(DecisionResponse.class);
+        // 从响应对象中返回真正的枚举值
+        return response.decision();
     }
 
     /**
@@ -152,30 +164,42 @@ public class InterviewAnalysisExpert {
         InterviewPhase nextPhase = currentPhase.next(); // 获取理论上的下一个阶段
 
         return String.format("""
-            # 角色
-            你是一个专业的面试流程分析AI。你的任务是根据面试官和候选人在【特定面试阶段】的对话，判断当前话题是否已经充分讨论完毕。
-
-            # 上下文
-            - 当前面试阶段: `%s`
-            - 如果此阶段结束，将进入: `%s`
-
-            # 分析目标
-            仔细阅读以下在【%s】阶段发生的对话历史：
-            ```
-            %s
-            ```
-
-            # 决策规则
-            1.  如果候选人的回答**清晰、详实**，并且已经**充分回应**了面试官的问题，展现了足够的深度，那么当前话题可以结束了。
-            2.  如果候选人的回答虽然相关，但**比较浅显**，或者面试官的追问刚刚开始，话题仍有深挖空间，那么当前话题应该继续。
-            3.  如果候选人的回答**完全不相关、混乱、或无效**，那么面试官必须在当前阶段内重复或澄清问题。
-
-            # 输出格式
-            你**必须**从以下三个选项中选择一个作为你的最终决策，**不要**包含任何其他文字或解释。
-            - `COMPLETED_MOVE_ON` (话题结束，进入 `%s` 阶段)
-            - `CONTINUE_CURRENT_TOPIC` (继续停留在 `%s` 阶段)
-            - `INVALID_ANSWER_REPEAT_QUESTION` (回答无效，停留在 `%s` 阶段)
-            """, currentPhase, nextPhase, currentPhase, phaseHistory, nextPhase, currentPhase, currentPhase);
+                            # 角色
+                            你是一个专业的面试流程分析AI。你的任务是根据面试官和候选人在【特定面试阶段】的对话，判断当前话题是否已经充分讨论完毕。
+                
+                            # 上下文
+                            - 当前面试阶段: `%s`
+                            - 如果此阶段结束，将进入: `%s`
+                
+                            # 分析目标
+                            仔细阅读以下在【%s】阶段发生的对话历史：
+                            ```
+                            %s
+                            ```
+                
+                            # 决策规则
+                            1.  如果候选人的回答**清晰、详实**，并且已经**充分回应**了面试官的问题，展现了足够的深度，那么当前话题可以结束了。
+                            2.  如果候选人的回答虽然相关，但**比较浅显**，或者面试官的追问刚刚开始，话题仍有深挖空间，那么当前话题应该继续。
+                            3.  如果候选人的回答**完全不相关、混乱、或无效**，那么面试官必须在当前阶段内重复或澄清问题。
+                
+                            # 输出格式
+                            你的回答**必须**是一个严格的JSON对象。
+                            这个JSON对象必须只有一个名为 `decision` 的键。
+                            `decision` 键的值**必须**是以下三个字符串之一：
+                            
+                            - `COMPLETED_MOVE_ON`
+                            - `CONTINUE_CURRENT_TOPIC`
+                            - `INVALID_ANSWER_REPEAT_QUESTION`
+                            
+                            **正确输出示例**:
+                            ```json
+                            {
+                              "decision": "COMPLETED_MOVE_ON"
+                            }
+                            ```
+                            
+                            **绝对不允许**在JSON对象之外包含任何其他文字、解释或markdown标记。你的整个回复必须是这个JSON对象本身。
+                            """, currentPhase, nextPhase, currentPhase, phaseHistory);
     }
 
     public TurnAnalysisResponse aiInterviewWithDialogue(String analysisPrompt) {

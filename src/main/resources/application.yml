@@ -127,7 +127,7 @@ xunfei:
     app-id: ${echo.xunfei.tts.app-id}
     api-key: ${echo.xunfei.tts.api-key}
     api-secret: ${echo.xunfei.tts.api-secret}
-    vcn: "x5_lingfeiyi_flow"
+    vcn: "x5_lingfeizhe_flow"
   knowledge:
     app-id: ${echo.xunfei.knowledge.app-id}
     secret: ${echo.xunfei.knowledge.secret}
