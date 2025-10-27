@@ -137,7 +137,11 @@ public class AnalysisReportsServiceImpl extends ServiceImpl<AnalysisReportsMappe
         if (channel == null) {
             throw new BusinessException(404,"面试频道信息不存在");
         }
-        List<InterviewDialogue> dialogues = interviewDialogueMapper.selectList(new LambdaQueryWrapper<InterviewDialogue>().eq(InterviewDialogue::getSessionId, sessionId).orderByAsc(InterviewDialogue::getSequence));
+        List<InterviewDialogue> dialogues = interviewDialogueMapper.selectList(
+                new LambdaQueryWrapper<InterviewDialogue>().
+                        eq(InterviewDialogue::getSessionId, sessionId).
+                        ne(InterviewDialogue::getSequence, 0). // 排除系统对话
+                        orderByAsc(InterviewDialogue::getSequence));
         List<QuestionAnalysisDTO> questionAnalysisData = buildQuestionAnalysisFromDB(dialogues);
         String aiMessage = buildAiMessage(channel, report, dialogues);
         String aiPrompt = buildAiPrompt();

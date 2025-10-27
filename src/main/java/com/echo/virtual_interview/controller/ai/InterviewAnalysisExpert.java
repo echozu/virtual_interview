@@ -17,7 +17,6 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.stream.Collectors;
 
 @Component
 @Slf4j
@@ -201,23 +200,53 @@ public class InterviewAnalysisExpert {
 
     /**
      * 为意图分析助手构建专用的、上下文感知的Prompt。
+     * 由于phase字段可能延迟更新，对话列表可能包含多个阶段的记录，
+     * 因此需要为每条对话标注其阶段信息，让AI能够识别并只关注当前阶段的对话。
      */
     private String buildStateAnalysisPrompt(InterviewPhase currentPhase, List<InterviewDialogue> dialoguesInPhase) {
-        // 将当前阶段的对话历史格式化为易于AI阅读的文本
+        // 将当前阶段的对话历史格式化为易于AI阅读的文本，并标注每条对话的阶段
         String phaseHistory;
         if (dialoguesInPhase == null || dialoguesInPhase.isEmpty()) {
             phaseHistory = "(暂无对话记录)";
             log.warn("构建意图分析 Prompt 时，对话列表为空，阶段: {}", currentPhase);
         } else {
-            phaseHistory = dialoguesInPhase.stream()
-                    .filter(d -> d.getAiMessage() != null && d.getUserMessage() != null) // 过滤不完整的对话
-                    .map(d -> String.format("面试官提问: \"%s\"\n候选人回答: \"%s\"", 
-                            d.getAiMessage(), d.getUserMessage()))
-                    .collect(Collectors.joining("\n---\n"));
+            // 追踪上一条记录的阶段，用于填充空phase字段
+            String lastKnownPhase = null;
+            StringBuilder historyBuilder = new StringBuilder();
+            int validDialogueCount = 0;
             
-            if (phaseHistory.trim().isEmpty()) {
+            for (InterviewDialogue d : dialoguesInPhase) {
+                // 过滤不完整的对话
+                if (d.getAiMessage() == null || d.getUserMessage() == null) {
+                    continue;
+                }
+                
+                // 确定当前对话的阶段
+                String dialoguePhase;
+                if (d.getPhase() != null && !d.getPhase().trim().isEmpty()) {
+                    dialoguePhase = d.getPhase();
+                    lastKnownPhase = dialoguePhase; // 更新已知阶段
+                } else if (lastKnownPhase != null) {
+                    dialoguePhase = lastKnownPhase; // 沿用上一条的阶段
+                } else {
+                    dialoguePhase = "未知阶段"; // 都没有则标记为未知
+                }
+                
+                if (validDialogueCount > 0) {
+                    historyBuilder.append("\n---\n");
+                }
+                
+                // 格式化对话，并标注阶段信息
+                historyBuilder.append(String.format("[阶段: %s]\n面试官提问: \"%s\"\n候选人回答: \"%s\"", 
+                        dialoguePhase, d.getAiMessage(), d.getUserMessage()));
+                validDialogueCount++;
+            }
+            
+            if (validDialogueCount == 0) {
                 phaseHistory = "(对话记录不完整，无法分析)";
                 log.warn("构建意图分析 Prompt 时，所有对话都不完整，阶段: {}", currentPhase);
+            } else {
+                phaseHistory = historyBuilder.toString();
             }
         }
 
@@ -228,19 +257,26 @@ public class InterviewAnalysisExpert {
                             你是一个专业的面试流程分析AI。你的任务是根据面试官和候选人在【特定面试阶段】的对话，判断当前话题是否已经充分讨论完毕。
                 
                             # 上下文
-                            - 当前面试阶段: `%s`
+                            - 当前目标分析阶段: `%s`
                             - 如果此阶段结束，将进入: `%s`
                 
-                            # 分析目标
-                            仔细阅读以下在【%s】阶段发生的对话历史：
+                            # 重要说明
+                            由于系统更新延迟，下方对话历史中可能包含**多个阶段**的记录。每条对话都标注了它所属的阶段。
+                            **请你只关注标记为"[阶段: %s]"的对话**，忽略其他阶段的对话。
+                            如果没有属于当前阶段的对话，请返回 `CONTINUE_CURRENT_TOPIC`。
+                
+                            # 对话历史（可能跨越多个阶段）
                             ```
                             %s
                             ```
                 
                             # 决策规则
+                            **仅针对标记为 [阶段: %s] 的对话进行分析**：
+                            
                             1.  如果候选人的回答**清晰、详实**，并且已经**充分回应**了面试官的问题，展现了足够的深度，那么当前话题可以结束了。
                             2.  如果候选人的回答虽然相关，但**比较浅显**，或者面试官的追问刚刚开始，话题仍有深挖空间，那么当前话题应该继续。
                             3.  如果候选人的回答**完全不相关、混乱、或无效**，那么面试官必须在当前阶段内重复或澄清问题。
+                            4.  如果当前阶段没有任何对话记录，返回 `CONTINUE_CURRENT_TOPIC`。
                 
                             # 输出格式
                             你的回答**必须**是一个严格的JSON对象。
@@ -259,7 +295,7 @@ public class InterviewAnalysisExpert {
                             ```
                             
                             **绝对不允许**在JSON对象之外包含任何其他文字、解释或markdown标记。你的整个回复必须是这个JSON对象本身。
-                            """, currentPhase, nextPhase, currentPhase, phaseHistory);
+                            """, currentPhase, nextPhase, currentPhase, phaseHistory, currentPhase);
     }
 
     public TurnAnalysisResponse aiInterviewWithDialogue(String analysisPrompt) {
