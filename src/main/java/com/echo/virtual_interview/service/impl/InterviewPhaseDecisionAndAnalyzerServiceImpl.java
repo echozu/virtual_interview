@@ -66,18 +66,19 @@ public class InterviewPhaseDecisionAndAnalyzerServiceImpl {
                         turnsInCurrentPhase
                 );
 
-                // 从数据库获取当前阶段的所有对话记录（查询结果是降序的，需要反转）
+                // 从数据库获取最新的对话记录用于意图分析
+                // 注意：由于phase字段可能存在更新延迟，查询结果可能包含多个阶段的对话
+                // 在AI分析时，会为每条对话标注其phase，让AI识别并只关注当前阶段的对话
                 List<InterviewDialogue> dialoguesInPhase = dialogueMapper.selectDialoguesByPhase(
                         context.getSessionId(),
                         context.getCurrentPhase().name()
                 );
                 
-                // 反转列表，使其按时间正序排列（旧到新）
+                // 反转列表，使其按时间正序排列（旧到新），便于AI按时间顺序理解对话
                 if (dialoguesInPhase != null && !dialoguesInPhase.isEmpty()) {
                     java.util.Collections.reverse(dialoguesInPhase);
                 } else {
-                    log.warn("会话 {} 在阶段 {} 查询不到任何已完成的对话，跳过意图分析", 
-                            context.getSessionId(), context.getCurrentPhase());
+                    log.warn("会话 {} 查询不到任何已完成的对话，跳过意图分析", context.getSessionId());
                     return; // 没有对话可分析，直接返回
                 }
 
@@ -86,7 +87,6 @@ public class InterviewPhaseDecisionAndAnalyzerServiceImpl {
                         context.getCurrentPhase(),
                         dialoguesInPhase
                 );
-                log.info("状态分析结果: {}", decision);
                 log.info("状态分析AI决策结果: {}", decision);
 
                 // 结合AI决策和固定规则进行最终判断

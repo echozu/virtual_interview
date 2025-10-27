@@ -51,7 +51,9 @@ public class InterviewWsController {
             byte[] audioData = Base64.getDecoder().decode(chunkDto.getAudio());
 
             log.trace("收到来自用户 {} 会话 {} 的音频数据，解码后大小: {} bytes", userId, sessionId, audioData.length);
-            asrProcessingService.processAudioChunkTTSWithAST(sessionId, userId, audioData);
+            //  实时语音流的 rtasr and 大模型的 ast
+//            asrProcessingService.processAudioChunkTTSWithAST(sessionId, userId, audioData);
+            asrProcessingService.processAudioChunkTTSWithASR(sessionId, userId, audioData);
         } catch (NumberFormatException e) {
             log.error("无效的用户ID格式: {}", userIdStr);
         } catch (IllegalArgumentException e) {
@@ -113,7 +115,9 @@ public class InterviewWsController {
             byte[] audioData = Base64.getDecoder().decode(chunkDto.getAudio());
 
             log.trace("收到来自用户 {} 会话 {} 的音频数据，解码后大小: {} bytes", userId, sessionId, audioData.length);
-            asrProcessingService.processAudioChunkWithAST(sessionId, userId, audioData);
+            // rtasr and 大模型的 ast
+//            asrProcessingService.processAudioChunkWithAST(sessionId, userId, audioData);
+            asrProcessingService.processAudioChunkWithASR(sessionId, userId, audioData);
         } catch (NumberFormatException e) {
             log.error("无效的用户ID格式: {}", userIdStr);
         } catch (IllegalArgumentException e) {

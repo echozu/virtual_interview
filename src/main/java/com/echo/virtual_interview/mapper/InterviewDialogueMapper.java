@@ -48,14 +48,23 @@ public interface InterviewDialogueMapper extends BaseMapper<InterviewDialogue> {
     void updateLatestDialoguePhase(@Param("sessionId") String sessionId, @Param("name") String name);
 
     /**
-     * 查询指定会话在当前阶段的所有对话
-     * 注意：由于 dialogue.phase 字段可能未及时更新，改为查询当前会话的最新对话
-     * 按 sequence 降序排列，取前 N 条（N 取决于当前阶段的轮数）
+     * 查询指定会话的最新对话记录用于阶段意图分析
+     * 
+     * 设计说明：
+     * 1. 由于 dialogue.phase 字段存在异步更新延迟，直接按phase过滤可能获取不到完整数据
+     * 2. 因此查询最新的5条完整对话（包含用户回答的），这些对话可能跨越多个阶段
+     * 3. 在提示词构建时，会为每条对话标注其phase信息，让AI识别并只关注目标阶段的对话
+     * 4. 取5条是为了在phase延迟更新的情况下，依然能覆盖到当前阶段的对话记录
+     * 
+     * @param sessionId 会话ID
+     * @param name 目标阶段名称（当前未使用，保留参数以便未来优化）
+     * @return 最新的5条完整对话记录（降序），调用方需要反转为正序
      */
     @Select("""
         SELECT d.* FROM interview_dialogue d
         INNER JOIN interview_sessions s ON d.session_id = s.id
         WHERE d.session_id = #{sessionId}
+        AND d.sequence != 0  -- 排除初始系统消息（无候选人回答的轮次）
         AND d.user_message IS NOT NULL
         ORDER BY d.sequence DESC
         LIMIT 5

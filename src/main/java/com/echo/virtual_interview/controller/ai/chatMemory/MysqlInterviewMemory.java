@@ -46,7 +46,7 @@ public class MysqlInterviewMemory implements ChatMemory {
                             pendingDialogue.setUserMessage(message.getText());
                             pendingDialogue.setTimestamp(LocalDateTime.now()); // 更新时间戳
                             
-                            // 【修复】设置当前对话的阶段
+                            // 设置当前对话的阶段
                             InterviewSessions session = sessionsMapper.selectById(sessionId);
                             if (session != null && session.getPhase() != null) {
                                 pendingDialogue.setPhase(session.getPhase());
