@@ -162,7 +162,7 @@ java -jar target/virtual_interview-0.0.1-SNAPSHOT.jar --spring.profiles.active=p
 ### 完整后端代码内容
 - 新增RAG快捷创建知识库、文档打Tag功能等
 ![知识库.png](https://img.remit.ee/api/file/BQACAgUAAyEGAASHRsPbAAEEM3BpBI0Ka6V9seVhg5McKyaVSIVNHQACESgAAgJcIVQMr5g00CX-VTYE.png)
-- 新增多智能体交互，使用阶段分析助手+面试官AI助手协作，优化面试流程与阶段
+- 新增多智能体交互，使用阶段分析助手+面试官AI助手+兜底机制三方协作，优化面试流程与阶段
 - 新增使用Tag+向量检索功能，确保面试质量
 - 优化配置，面试参数可在yaml进行快捷配置
 ![配置.png](https://img.remit.ee/api/file/BQACAgUAAyEGAASHRsPbAAEEM3FpBI0KTr68o6fwG-10ukLxb9soDwACEigAAgJcIVQXvnLxyvTQJTYE.png)
