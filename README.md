@@ -157,6 +157,14 @@ java -jar target/virtual_interview-0.0.1-SNAPSHOT.jar --spring.profiles.active=p
 - 启动失败：检查数据库/Redis/OSS/Iflytek 配置是否正确，网络是否可达。
 - Swagger 无法访问：确认应用端口与 `springdoc` 配置；查看控制台是否有路径冲突。
 - ASR/TTS 不工作：核对 Iflytek 凭据与区域、WebSocket/HTTP 接口地址是否匹配；查看 `asr_audio_logs/` 与 `tts_audio_logs/`。
+### 完整后端代码内容
+- 新增RAG快捷创建知识库、文档打Tag功能等
+![知识库.png](https://img.remit.ee/api/file/BQACAgUAAyEGAASHRsPbAAEEM3BpBI0Ka6V9seVhg5McKyaVSIVNHQACESgAAgJcIVQMr5g00CX-VTYE.png)
+- 新增多智能体交互，使用阶段分析助手+面试官AI助手协作，优化面试流程与阶段
+- 新增使用Tag+向量检索功能，确保面试质量
+- 优化配置，面试参数可在yaml进行快捷配置
+![配置.png](https://img.remit.ee/api/file/BQACAgUAAyEGAASHRsPbAAEEM3FpBI0KTr68o6fwG-10ukLxb9soDwACEigAAgJcIVQXvnLxyvTQJTYE.png)
 ### 联系
-需要完整前后端、安卓端（可直接运行/源码）版 联系我
-vx: _echo0z
+需要
+完整前后端、安卓端（可直接运行/源码）版
+联系vx: _echo0z
