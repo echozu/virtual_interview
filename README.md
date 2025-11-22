@@ -675,16 +675,18 @@ interview:
 ![微信图片_20250919155653_854_4.png](https://img.remit.ee/api/file/BQACAgUAAyEGAASHRsPbAAECLIJozQ0H7fEZ5KTVbSpNAe_3n8y0lwAC5RgAAhwQaVZdsEul3xEeNTYE.png)
 
 #### RAG知识库页面
-
+##### rag上传文档
 ![图片3.png](https://youke1.picui.cn/s1/2025/11/22/69214e4446a32.png)
 
 ![图片3.png](https://youke1.picui.cn/s1/2025/11/22/69214e4397c2a.png)
 ![图片3.png](https://youke1.picui.cn/s1/2025/11/22/69214e4438811.png)
+##### rag向量化测试：
+![图片3.png](https://youke1.picui.cn/s1/2025/11/22/69214e43757a6.png)
+
+##### 查询结果：
+
 ![图片3.png](https://youke1.picui.cn/s1/2025/11/22/69214e43547dc.png)
 
-查询结果：
-
-![图片3.png](https://youke1.picui.cn/s1/2025/11/22/69214e43757a6.png)
 
 #### 分析报告
 
