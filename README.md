@@ -2,6 +2,8 @@
 
 一个面向求职者的智能化虚拟面试与学习平台后端，提供面试对话、语音识别与合成、AI 评估分析、知识库检索、内容社区等能力，帮助用户模拟真实面试、获得结构化反馈与学习资源。
 
+## 基本信息
+
 ### 功能亮点
 - **账号与安全**：注册登录、JWT 鉴权、权限拦截、跨域与全局异常处理。
 - **面试对话**：基于科大讯飞大模型的聊天与面试专家（`InterviewExpert`、`ChatExpert`），支持会话记忆与上下文管理（MySQL 持久化）。
@@ -69,7 +71,588 @@ virtual_interview/
 - JWT：`jwt.secret`、`jwt.expiration` 可按需调整。
 - Swagger：`/swagger-ui.html`，接口包扫描 `com.echo.virtual_interview.controller`。
 
-### 产品图片介绍
+
+## 完整业务流程
+```plain
+用户创建面试会话
+    ↓
+选择公司、职位、上传简历
+    ↓
+┌─────────────────────────────────────┐
+│  面试阶段（实时语音交互）              │
+│  - WebSocket双向通信                 │
+│  - 语音转文字（ASR/AST）             │
+│  - AI生成问题（InterviewExpert）     │
+│  - 文字转语音（TTS流式合成）         │
+│  - 视频流实时分析（表情、眼神）       │
+│  - 每轮对话异步分析（评分、建议）     │
+│  - 意图分析助手判断阶段转换           │
+└─────────────────────────────────────┘
+    ↓
+面试结束
+    ↓
+┌─────────────────────────────────────┐
+│  异步生成综合分析报告                 │
+│  - 收集所有对话记录                   │
+│  - 提取紧张度曲线、口头禅、眼神交流   │
+│  - AI生成综合分析                     │
+│  - 生成雷达图、折线图等可视化数据     │
+│  - 智能推荐学习资源                   │
+└─────────────────────────────────────┘
+    ↓
+查看分析报告
+    ↓
+┌─────────────────────────────────────┐
+│  面经社区功能                        │
+│  - 一键创建面经（基于面试报告）      │
+│  - 分享面试经验                      │
+│  - 点赞、评论互动                    │
+│  - 查看他人面经                      │
+└─────────────────────────────────────┘
+    ↓
+查看综合报告
+    ↓
+┌─────────────────────────────────────┐
+│  AI对话助手                          │
+│  - 基于面试报告进行个性化对话        │
+│  - 解答学习疑问                      │
+│  - 提供改进建议                      │
+│  - 职业规划咨询                      │
+└─────────────────────────────────────┘
+```
+
+## 🎯 核心亮点
+### 1. 双智能体协同设计
+#### 1.1 智能体架构
+系统采用**双智能体架构**，两个AI智能体各司其职，协同工作：
+
+```plain
+┌─────────────────────────────────────────────────────────┐
+│                  用户输入/回答                            │
+└────────────────────┬────────────────────────────────────┘
+                     │
+         ┌───────────┴───────────┐
+         │                       │
+         ▼                       ▼
+┌─────────────────┐    ┌──────────────────────┐
+│   InterviewExpert │    │ InterviewAnalysisExpert│
+│  (面试官角色)      │    │ (意图分析助手)          │
+│                  │    │                      │
+│ - 生成面试问题    │    │ - 分析对话完成度      │
+│ - 使用RAG检索    │    │ - 判断阶段转换        │
+│ - 阶段感知提问    │    │ - 单轮评分分析        │
+└────────┬────────┘    └──────────┬───────────┘
+         │                        │
+         │                        │
+         ▼                        ▼
+┌─────────────────────────────────────────────┐
+│          异步并行处理                         │
+│  - 内容分析（评分、建议、分析）               │
+│  - 状态决策（是否切换阶段）                   │
+└─────────────────────────────────────────────┘
+```
+
+#### 1.2 面试官智能体（InterviewExpert）
+**职责**：扮演面试官角色，根据当前阶段和上下文生成专业的面试问题
+
+**核心功能**：
+
++ **阶段感知提问**：根据5个面试阶段（项目深挖→技能考察→行为问题→候选人提问→总结）动态调整提问策略
++ **RAG增强检索**：在技能考察阶段，主动从多知识库检索相关面试题，基于题库生成问题
++ **上下文记忆**：使用MySQL记忆存储，可回顾60轮历史对话，保证问题连贯性
++ **语音识别容错**：智能识别和处理语音转写错误（如"63框架"→Vue.js）
+
+**关键技术点**：
+
+```java
+// 技能考察阶段主动触发RAG检索
+if (shouldTriggerProactiveRagRetrieval(context)) {
+    // 提取技术标签
+    List<String> techTags = extractTechTagsFromContext(context);
+    // 构建检索查询
+    enhancedUserMessage = buildRagRetrievalQuery(context);
+    // 设置ThreadLocal上下文供检索器使用
+    RagContext.setTags(techTags);
+}
+```
+
+#### 1.3 意图分析智能体（InterviewAnalysisExpert）
+**职责**：分析对话完成度，智能决策是否切换面试阶段
+
+**核心功能**：
+
++ **对话深度分析**：评估候选人回答的技术深度、逻辑性、相关性
++ **阶段转换决策**：基于AI分析+规则兜底的双层决策机制
++ **单轮评分分析**：对每轮对话进行结构化评分（1-100分）、建议和分析
+
+**决策流程**：
+
+```plain
+1. 分析当前阶段对话历史
+   ↓
+2. AI判断（三种状态）：
+   - CONTINUE_CURRENT_TOPIC（继续深挖）
+   - COMPLETED_MOVE_ON（充分，转换阶段）
+   - INVALID_ANSWER_REPEAT_QUESTION（回答无效，重复问题）
+   ↓
+3. 结合规则兜底：
+   - AI明确建议转换 → 立即转换
+   - 达到最大轮数上限 → 强制转换（防止无限循环）
+   ↓
+4. 更新会话阶段
+```
+
+**亮点**：
+
++ **双层决策机制**：AI决策优先，轮数上限作为兜底，保证系统健壮性
++ **配置化轮数限制**：各阶段最大轮数可配置（如项目深挖8轮、技能考察6轮）
++ **异常容错**：AI分析失败时，自动降级到轮数计数法
+
+#### 1.4 交互流程示例
+```plain
+【第1轮对话】
+用户：我负责XX项目的后端开发...
+InterviewExpert：你在项目中是如何设计缓存策略的？
+  ↓
+【异步并行处理】
+├─ InterviewAnalysisExpert：分析本轮回答 → 评分75分，建议"可以更详细说明缓存淘汰策略"
+└─ InterviewAnalysisExpert：判断阶段完成度 → CONTINUE（继续深挖项目）
+  ↓
+【第2轮对话】
+用户：我们使用了Redis，采用LRU淘汰策略...
+InterviewExpert：那在高并发场景下，如何避免缓存穿透？
+  ↓
+【异步并行处理】
+├─ InterviewAnalysisExpert：分析本轮回答 → 评分85分
+└─ InterviewAnalysisExpert：判断阶段完成度 → COMPLETED（已充分，切换到技能考察）
+  ↓
+【阶段切换】
+系统：更新会话阶段 PROJECT_DEEP_DIVE → SKILL_PROBING
+InterviewExpert：触发RAG检索，从知识库检索Java、Spring相关面试题
+```
+
+---
+### 2. 实时语音处理架构（TTS + RTASR）
+#### 2.1 技术架构
+系统实现了**语音→文本→AI回复→语音**的完整闭环，采用响应式编程模型：
+
+```plain
+┌─────────────────────────────────────────────────────────────┐
+│  前端WebSocket发送音频流                                      │
+└────────────────────┬────────────────────────────────────────┘
+                     │
+                     ▼
+┌─────────────────────────────────────────────────────────────┐
+│  AsrProcessingService                                        │
+│  - 接收音频片段（Base64编码）                                │
+│  - 存入阻塞队列（LinkedBlockingQueue）                       │
+│  - 定时任务池发送到讯飞服务器                                │
+└────────────────────┬────────────────────────────────────────┘
+                     │
+         ┌───────────┴───────────┐
+         │                       │
+         ▼                       ▼
+┌─────────────────┐    ┌──────────────────────┐
+│   RTASR识别      │    │   AST识别（流式）     │
+│   (实时转写)     │    │   (分段识别)         │
+└────────┬────────┘    └──────────┬───────────┘
+         │                        │
+         ▼                        ▼
+┌─────────────────────────────────────────────┐
+│  实时推送转录文本到前端                        │
+└────────────────────┬────────────────────────┘
+                     │
+                     ▼
+┌─────────────────────────────────────────────┐
+│  用户结束说话 → 获取完整识别文本              │
+└────────────────────┬────────────────────────┘
+                     │
+                     ▼
+┌─────────────────────────────────────────────┐
+│  InterviewService.interviewProcess()        │
+│  - 获取AI流式文本回复                        │
+│  - 实时推送AI文本到前端                      │
+└────────────────────┬────────────────────────┘
+                     │
+                     ▼
+┌─────────────────────────────────────────────┐
+│  响应式TTS合成链                             │
+│  1. 收集完整AI回复                           │
+│  2. 按标点分句                               │
+│  3. 响应式合成每句                           │
+│  4. 顺序推送音频流                           │
+└─────────────────────────────────────────────┘
+```
+
+#### 2.2 核心亮点
+##### 2.2.1 线程池优化
+**问题**：大量并发会话需要管理音频发送任务，传统方式会创建大量线程
+
+**解决方案**：
+
+```java
+// 动态线程池：根据CPU核心数自适应
+int corePoolSize = Math.max(4, Runtime.getRuntime().availableProcessors());
+this.sendingScheduler = Executors.newScheduledThreadPool(corePoolSize);
+```
+
+**优势**：
+
++ **资源利用率高**：根据服务器CPU核心数动态调整，充分利用硬件资源
++ **统一管理**：所有音频发送任务由调度线程池统一管理，避免线程泛滥
++ **优雅关闭**：服务关闭时统一清理，防止资源泄漏
+
+**应用场景**：
+
++ 定时从阻塞队列取音频片段发送到讯飞服务器
++ 每个会话一个定时任务（每100ms检查一次队列）
++ 支持高并发：可同时处理数百个会话
+
+##### 2.2.2 响应式编程（Reactor）
+**问题**：TTS合成是异步回调模式，需要整合到流式处理链中
+
+**解决方案**：使用Reactor将回调式API封装为响应式流
+
+```java
+private Flux<AudioResponseDto> reactiveSynthesizeSentence(String sentence) {
+    return Flux.<AudioResponseDto>create(sink -> {
+        // 将回调转换为响应式流
+        ttsService.synthesize(
+            sentence,
+            audioBase64 -> sink.next(new AudioResponseDto(audioBase64, false)),
+            () -> sink.complete(),
+            errorMsg -> sink.error(new RuntimeException(errorMsg))
+        );
+    })
+    .retryWhen(Retry.max(2)  // 连接失败自动重试2次
+        .filter(throwable -> throwable instanceof ConnectException))
+    .doOnError(error -> log.error("TTS合成失败: {}", sentence, error));
+}
+```
+
+**优势**：
+
++ **背压控制**：自动处理生产消费速度不匹配
++ **错误处理**：统一的重试和错误处理机制
++ **流式处理**：句子顺序合成，避免语音重叠
+
+##### 2.2.3 实时转写优化
+**AST（Audio Stream Transcription）模式**：
+
+系统支持AST流式识别，可以实时返回部分识别结果：
+
+```java
+// AST分段识别处理
+Consumer<String> onMessageCallback = (text, segId) -> {
+    // 处理累积更新逻辑
+    if (text.contains(existingText)) {
+        // 累积更新：新文本包含旧文本 → 替换
+        segmentMap.put(segId, text);
+    } else if (existingText.contains(text)) {
+        // 标点修正：旧文本包含新文本 → 忽略
+    } else {
+        // 新内容：追加到finalResult，实时推送前端
+        finalResult.append(existingText);
+        messagingTemplate.convertAndSendToUser(userId, DEST_USER_TRANSCRIPT, ...);
+    }
+};
+```
+
+**亮点**：
+
++ **实时反馈**：用户说话过程中即可看到转写结果，提升体验
++ **智能去重**：处理AST的累积更新和标点修正，避免重复显示
++ **分段管理**：使用seg_id管理多个识别段，支持多说话人场景
+
+##### 2.2.4 并发控制
+**问题**：同一会话可能并发收到多个音频片段，需要防止重复创建客户端
+
+**解决方案**：使用`ConcurrentHashMap`和`AtomicBoolean`实现细粒度锁
+
+```java
+// 防止并发创建客户端的锁
+private final Set<String> creatingSessions = ConcurrentHashMap.newKeySet();
+
+if (creatingSessions.add(sessionId)) {
+    try {
+        // 双重检查
+        client = activeClients.get(sessionId);
+        if (client == null) {
+            client = createAndConnectClient(sessionId, userId);
+            activeClients.put(sessionId, client);
+        }
+    } finally {
+        creatingSessions.remove(sessionId);
+    }
+}
+```
+
+**优势**：
+
++ **无锁设计**：使用CAS操作，性能优于synchronized
++ **细粒度控制**：只锁定正在创建的会话，不影响其他会话
++ **防止死锁**：finally块确保锁一定会释放
+
+---
+
+### 3. RAG（检索增强生成）系统
+#### 3.1 多知识库架构
+系统实现了**多知识库智能检索**，支持基于标签的精准匹配：
+
+```plain
+┌─────────────────────────────────────────────────────────┐
+│  InterviewExpert                                        │
+│  - 提取技术标签（Java, Spring, MySQL...）               │
+│  - 设置RagContext（ThreadLocal）                        │
+└────────────────────┬────────────────────────────────────┘
+                     │
+                     ▼
+┌─────────────────────────────────────────────────────────┐
+│  RagCloudAdvisor (Spring AI)                            │
+│  - 拦截用户查询                                          │
+│  - 调用DocumentRetriever                                │
+└────────────────────┬────────────────────────────────────┘
+                     │
+                     ▼
+┌─────────────────────────────────────────────────────────┐
+│  MultiKnowledgeBaseRetriever                            │
+│  1. 从RagContext提取标签                                 │
+│  2. 根据标签匹配知识库                                   │
+│  3. 并行检索多个知识库                                   │
+│  4. 合并去重排序                                         │
+└────────────────────┬────────────────────────────────────┘
+                     │
+         ┌───────────┴───────────┐
+         │                       │
+         ▼                       ▼
+┌─────────────────┐    ┌──────────────────────┐
+│  Java后端知识库  │    │  前端知识库           │
+│  (标签:Java...) │    │  (标签:Vue...)       │
+└─────────────────┘    └──────────────────────┘
+```
+
+#### 3.2 核心亮点
+##### 3.2.1 智能标签匹配
+**标签提取**：
+
++ 从岗位要求中提取技术标签
++ 从简历技能中提取技术标签
++ 使用关键词匹配算法（可扩展为NLP提取）
+
+**知识库匹配**：
+
+```java
+private List<KnowledgeBaseConfig.KnowledgeBaseItem> selectKnowledgeBases(List<String> tags) {
+    // 1. 根据标签匹配知识库（只使用内存缓存，零数据库查询）
+    List<KnowledgeBaseItem> matchedBases = knowledgeBaseConfig.findBasesByTags(tags);
+    
+    // 2. 如果未匹配到，使用所有知识库（兜底策略）
+    if (matchedBases.isEmpty()) {
+        // 包括动态发现的知识库
+        return getAllCachedKnowledgeBases();
+    }
+    
+    return matchedBases;
+}
+```
+
+##### 3.2.2 高性能缓存机制
+**启动时自动加载**：
+
+```java
+@PostConstruct
+public void initialize() {
+    // 1. 加载配置文件中的知识库
+    loadConfiguredBases();
+    
+    // 2. 自动从数据库发现新知识库（无需修改配置）
+    discoverAndAddKnowledgeBasesFromDatabase();
+    
+    // 3. 为每个知识库缓存文件ID列表
+    retrieverCache.forEach((name, retriever) -> {
+        retriever.initialize();  // 缓存文件ID
+    });
+}
+```
+
+**检索时零数据库查询**：
+
++ 所有知识库配置和文件ID都在内存缓存中
++ 检索时完全使用缓存，不查询数据库
++ 性能提升：从数百毫秒降低到几十毫秒
+
+##### 3.2.3 自动发现机制
+**亮点**：上传文档到新知识库时，系统自动发现并加载，无需修改配置
+
+```java
+private int discoverAndAddKnowledgeBasesFromDatabase() {
+    // 查询所有不同的知识库名称
+    List<String> allRepoNames = documentService.getAllDistinctKnowledgeBaseNames();
+    
+    for (String repoName : allRepoNames) {
+        if (!retrieverCache.containsKey(repoName)) {
+            // 动态创建检索器并添加到缓存
+            ensureKnowledgeBaseInCache(repoName);
+        }
+    }
+}
+```
+
+**优势**：
+
++ **零配置**：新知识库自动可用，无需修改yaml配置
++ **动态扩展**：系统运行时也能发现新知识库
++ **配置可选**：只为需要精确匹配的知识库配置标签和优先级
+
+##### 3.2.4 结果合并与去重
+**去重策略**：
+
+```java
+private List<Document> deduplicateAndSort(List<Document> documents) {
+    // 1. 根据文档ID去重（相同文档只保留相似度最高的）
+    Map<String, Document> uniqueDocMap = new HashMap<>();
+    for (Document doc : documents) {
+        String docId = doc.getId();
+        if (!uniqueDocMap.containsKey(docId)) {
+            uniqueDocMap.put(docId, doc);
+        } else {
+            // 比较相似度，保留更高的
+            if (getScore(doc) > getScore(uniqueDocMap.get(docId))) {
+                uniqueDocMap.put(docId, doc);
+            }
+        }
+    }
+    
+    // 2. 排序：相似度降序，相同相似度时优先级升序
+    result.sort((d1, d2) -> {
+        if (score1 != score2) return Double.compare(score2, score1);
+        return Integer.compare(priority1, priority2);
+    });
+}
+```
+
+**文档数量限制**：
+
++ 最多返回5个最相关的文档，防止上下文过长淹没系统提示词
++ 保留相似度最高的文档，保证检索质量
+
+#### 3.3 使用场景
+**技能考察阶段主动检索**：
+
+```java
+if (shouldTriggerProactiveRagRetrieval(context)) {
+    // 第1轮进入技能考察阶段时触发
+    // 1. 提取标签：["Java", "Spring", "MySQL"]
+    List<String> techTags = extractTechTagsFromContext(context);
+    
+    // 2. 构建检索查询
+    String query = "Java后端开发 面试题 Spring MySQL";
+    
+    // 3. 设置ThreadLocal上下文
+    RagContext.setTags(techTags);
+    
+    // 4. RAG检索器自动使用这些标签匹配知识库
+}
+```
+
+---
+
+## 核心设计思想
+###  面试流程设计 - 状态机模式
+系统采用**状态机模式**设计面试流程，确保流程可控、可预测。整个面试过程被划分为5个清晰的阶段：
+
+```plain
+PROJECT_DEEP_DIVE (项目深挖) 
+    ↓
+SKILL_PROBING (核心技能考察) 
+    ↓
+BEHAVIORAL_QUESTION (行为与软技能) 
+    ↓
+CANDIDATE_QNA (候选人提问) 
+    ↓
+CLOSING (总结与结束)
+    ↓
+COMPLETED (已完成)
+```
+
+**设计亮点：**
+
+1. **阶段转换的智能决策机制**
+  - **双层决策系统**：AI意图分析 + 规则兜底
+  - **意图分析助手**：分析每轮对话的充分度，判断是否进入下一阶段
+  - **规则兜底**：当AI决策失败时，基于轮次计数自动转换，防止流程卡死
+  - **可配置的轮数限制**：每个阶段都有最小轮数和最大轮数阈值，保证面试质量和时长控制
+2. **动态提示词生成**
+  - 根据当前阶段动态生成系统提示词
+  - 每个阶段有专门的提问策略和评分标准
+  - 注入岗位要求和简历信息，实现个性化面试
+3. **防止重复提问机制**
+  - AI会回顾对话历史，避免相似问题重复出现
+  - 项目深挖阶段限制同一项目最多3轮提问，强制切换项目
+
+###  配置抽离设计 - 可配置化架构
+将硬编码的业务参数抽离到配置文件，实现**配置驱动开发**：
+
+**配置文件结构：**
+
+```yaml
+interview:
+  strategy:
+    intent-analysis:
+      max-turns-per-phase: 5        # 单个阶段最大轮数
+      early-warning-turns: 4        # 提前预警轮数
+    phase-transition:
+      max-turns-per-phase-map:      # 各阶段最大轮数
+        PROJECT_DEEP_DIVE: 8
+        SKILL_PROBING: 6
+        BEHAVIORAL_QUESTION: 5
+      min-turns-per-phase-map:      # 各阶段最小轮数
+        PROJECT_DEEP_DIVE: 3
+        SKILL_PROBING: 3
+    memory:
+      interview-memory-size: 60     # 面试记忆回溯条数
+      chat-memory-size: 15          # 聊天记忆回溯条数
+    question-strategy:
+      max-turns-per-project: 3      # 同一项目最大提问轮数
+```
+
+**设计优势：**
+
+1. **参数化调整**：无需修改代码，只需调整配置文件即可改变面试策略
+2. **环境隔离**：开发、测试、生产环境可以使用不同的配置参数
+3. **快速迭代**：可以根据实际效果快速调整轮数、记忆大小等参数
+4. **可维护性**：所有业务参数集中管理，易于理解和维护
+
+### 异步处理架构 - 非阻塞设计
+**核心思想：不阻塞用户体验**
+
+1. **对话分析的异步化**
+  - 每轮对话结束后，立即返回AI回复给用户
+  - 对话评分、建议、分析等耗时操作通过 `CompletableFuture.runAsync()` 异步执行
+  - 用户无需等待分析完成即可继续下一轮对话
+2. **响应式流式处理**
+  - 使用 Reactor 的 `Flux` 实现流式文本输出
+  - TTS合成采用 `concatMap` 保证句子顺序播放，避免音频重叠
+  - 音频流和文本流并行推送，提升实时性
+3. **异步报告生成**
+  - 面试结束后的综合报告通过 `@Async` 异步生成并保存
+  - 报告生成期间，用户可以查看已生成的单轮分析结果
+  - 支持缓存机制（Redis L1 + 数据库 L2），已生成的报告秒级返回
+
+### 缓存设计 - 多级缓存策略
+1. **RAG知识库缓存**
+  - **启动时预加载**：系统启动时自动发现并加载所有知识库到内存
+  - **零数据库查询**：检索时完全使用内存缓存，大幅提升检索性能
+  - **自动刷新机制**：文档上传后自动刷新缓存，保证数据一致性
+2. **面试报告缓存**
+  - **三级缓存体系**：Redis缓存 → 数据库持久化 → 实时生成
+  - **缓存预热**：面试结束后立即生成并缓存报告
+  - **智能失效**：支持手动刷新缓存，保证报告实时性
+3. **会话元数据缓存**
+  - 面试过程中的岗位要求、简历信息存储在Redis
+  - 避免频繁查询数据库，提升响应速度
+
+## 产品图片介绍
 
 #### 数据库UML图
 
@@ -90,6 +673,18 @@ virtual_interview/
 #### 面试过程
 
 ![微信图片_20250919155653_854_4.png](https://img.remit.ee/api/file/BQACAgUAAyEGAASHRsPbAAECLIJozQ0H7fEZ5KTVbSpNAe_3n8y0lwAC5RgAAhwQaVZdsEul3xEeNTYE.png)
+
+#### RAG知识库页面
+
+![图片3.png](https://youke1.picui.cn/s1/2025/11/22/69214e4446a32.png)
+
+![图片3.png](https://youke1.picui.cn/s1/2025/11/22/69214e4397c2a.png)
+![图片3.png](https://youke1.picui.cn/s1/2025/11/22/69214e4438811.png)
+![图片3.png](https://youke1.picui.cn/s1/2025/11/22/69214e43547dc.png)
+
+查询结果：
+
+![图片3.png](https://youke1.picui.cn/s1/2025/11/22/69214e43757a6.png)
 
 #### 分析报告
 
@@ -161,12 +756,12 @@ java -jar target/virtual_interview-0.0.1-SNAPSHOT.jar --spring.profiles.active=p
 - 其他问题：可咨询负责人or推荐issues
 ### 完整后端代码内容
 - 新增RAG快捷创建知识库、文档打Tag功能等
-![知识库.png](https://img.remit.ee/api/file/BQACAgUAAyEGAASHRsPbAAEEM3BpBI0Ka6V9seVhg5McKyaVSIVNHQACESgAAgJcIVQMr5g00CX-VTYE.png)
+  ![知识库.png](https://img.remit.ee/api/file/BQACAgUAAyEGAASHRsPbAAEEM3BpBI0Ka6V9seVhg5McKyaVSIVNHQACESgAAgJcIVQMr5g00CX-VTYE.png)
 - 新增多智能体交互，使用阶段分析助手+面试官AI助手+兜底机制三方协作，优化面试流程与阶段
 - 新增使用Tag+向量检索功能，确保面试质量
 - 优化配置，面试参数可在yaml进行快捷配置
-![配置.png](https://img.remit.ee/api/file/BQACAgUAAyEGAASHRsPbAAEEM3FpBI0KTr68o6fwG-10ukLxb9soDwACEigAAgJcIVQXvnLxyvTQJTYE.png)
-### 联系
+  ![配置.png](https://img.remit.ee/api/file/BQACAgUAAyEGAASHRsPbAAEEM3FpBI0KTr68o6fwG-10ukLxb9soDwACEigAAgJcIVQXvnLxyvTQJTYE.png)
+## 联系
 需要
 完整前后端、安卓端（可直接运行/源码）版
 联系vx: _echo0z
